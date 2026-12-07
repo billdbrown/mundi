@@ -14,18 +14,45 @@ export const wind = {
 };
 
 /**
+ * The gusts (2026-12-06, the grass kit's `gustAt`): noise blobs stretched across the wind and carried
+ * downwind at 4-10 m/s (faster in a stronger wind), so they roll over the land as soft fronts rather
+ * than stripes. Grass, trees and bushes all bend under the same ones. Its own uniform names (bound to
+ * the same values as `wind`), so a shader that declares `wind`'s too can include it.
+ * gustAt(p): 0 calm .. 1 a gust front, at p on the map (three.js x, z). gustComb(p): the lay of the
+ * grass, the wind's way bent by a slow noise (radians, in x, z). gustDir(): the wind in x, z.
+ */
+export const GUST_GLSL = /* glsl */`
+  uniform float uGWT, uGWK; uniform vec2 uGWDir;
+  float gwHash(vec2 p) { return fract(sin(dot(p, vec2(41.31, 289.17))) * 43758.5453); }
+  float gwNoise(vec2 p) {
+    vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(gwHash(i), gwHash(i + vec2(1, 0)), f.x), mix(gwHash(i + vec2(0, 1)), gwHash(i + vec2(1, 1)), f.x), f.y);
+  }
+  vec2 gustDir() { return vec2(uGWDir.x, -uGWDir.y); }
+  float gustAt(vec2 p) {
+    vec2 d = gustDir(), c = vec2(-d.y, d.x);
+    vec2 q = vec2(dot(p, d) - uGWT * (4.0 + 6.0 * uGWK), dot(p, c) * 0.45);
+    float g = 0.65 * gwNoise(q * 0.05) + 0.35 * gwNoise(q * 0.13 + 7.3);
+    return smoothstep(0.38, 0.82, g);
+  }
+  float gustComb(vec2 p) { vec2 d = gustDir(); return atan(d.y, d.x) + (gwNoise(p * 0.035 + 3.7) - 0.5) * 2.4; }`;
+
+/** The uniforms GUST_GLSL reads: `wind`'s own values under its names. */
+export const gustUniforms = { uGWT: wind.uWindT, uGWK: wind.uWindK, uGWDir: wind.uWindDir };
+
+/**
  * GLSL: how far the wind pushes a point of a plant, in the plant's own units (one unit tall).
  * p: the plant's base on the map (three.js x, z); y: height up the plant, 0..1; leaf: 0..1 (leaves
  * flutter, bark only bends); stiff: how much the plant resists (big trees more than grass).
+ * Needs `wind` and `gustUniforms`.
  */
 export const SWAY_GLSL = /* glsl */`
   uniform float uWindT, uWindK; uniform vec2 uWindDir;
+  ${GUST_GLSL}
   vec3 windSway(vec2 p, float y, float leaf, float stiff) {
     vec2 d = vec2(uWindDir.x, -uWindDir.y);
-    float along = dot(p, d), across = dot(p, vec2(-d.y, d.x));
-    // Gusts: broad bands moving downwind, bent so their fronts aren't straight lines.
-    float gust = 0.5 + 0.5 * sin(along * 0.035 - uWindT * 1.7 + sin(across * 0.021 + uWindT * 0.3) * 2.2);
-    gust = gust * gust;
+    // Gusts rolling downwind (shared with the grass).
+    float gust = gustAt(p);
     float ph = fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453) * 6.283;
     float bend = (0.35 + 0.9 * gust + 0.18 * sin(uWindT * 1.9 + ph)) * uWindK / stiff;
     float h2 = y * y;
@@ -60,7 +87,7 @@ export function swayMaterial(mat: THREE.Material) {
   const prev = mat.onBeforeCompile, key = mat.customProgramCacheKey?.bind(mat);
   mat.onBeforeCompile = (sh, r) => {
     prev?.call(mat, sh, r);
-    Object.assign(sh.uniforms, wind);
+    Object.assign(sh.uniforms, wind, gustUniforms);
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\n' + SWAY_GLSL)
       .replace('#include <begin_vertex>', SWAY_VERTEX);

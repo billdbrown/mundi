@@ -16,7 +16,7 @@ import { treeGeometry, treeMaterial, TUFT } from './flora.ts';
 import { FIRST, FAMILIES, VARIANTS } from './species.ts';
 import { loadPack, packModel, packMaterial, packStill, PackPlants, type Pack } from './hexplants.ts';
 import { wind, WindLines, clouds, cloudMaterial } from './hexwind.ts';
-import { Grass, grassField } from './hexgrass.ts';
+import { Grass, grassField, grassGround, loadGrassKit, type GrassKit } from './hexgrass.ts';
 import { waterMaterial, waterUniforms, shoreUniforms, SHORE_GLSL } from './hexwater.ts';
 import { DEFAULT_PARAMS, type WorldParams } from './world.ts';
 import { parseSeed } from './seedname.ts';
@@ -107,6 +107,9 @@ let pack: Pack | null = null;
 let packReady: Promise<void> | null = null;
 const fetchPack = () => (packReady ??= loadPack().then((p) => { pack = p; }));
 void fetchPack();
+/** The grass kit (hexgrass.ts, public/assets/hex/grass.glb), fetched from the start too. */
+let grassKit: GrassKit | null = null;
+const grassKitReady = loadGrassKit().then((k) => { grassKit = k; }, (e) => { console.error('grass kit', e); });
 let packPlants: PackPlants | null = null;
 /** The full models within this far of the camera, map metres; simplified ones beyond. */
 const NEAR_M = 140;
@@ -414,6 +417,7 @@ function texturedGround(mat: THREE.MeshStandardMaterial) {
           reflectedLight.indirectDiffuse = mix(reflectedLight.indirectDiffuse, reflectedLight.indirectDiffuse * vec3(1.05, 0.82, 0.62), occ * 0.55);
           reflectedLight.directDiffuse *= 1.0 - 0.18 * occ;
         }`);
+    grassGround(sh);   // the sward's mottle, the gusts and the flowering drifts (hexgrass.ts)
     snowGround(sh);   // last: snow and the rock among it, per pixel (hexsnow.ts)
   };
   mat.customProgramCacheKey = () => 'hexground';
@@ -860,8 +864,10 @@ function build(m: LocalMap) {
   grass?.dispose();
   const gf = grassField(m, tg.getAttribute('color').array as Float32Array, tg.getAttribute('grain').array as Float32Array,
     canopy.tCanopy.value.image.data as Uint8Array, CANOPY_RES, inFrame);
-  grass = new Grass(gf, m);
+  // (Dressed here, not by the traversals below: its clumps can arrive after the tile is built.)
+  grass = new Grass(gf, m, grassKit, (mat) => { applyAerial(mat, true); csmMaterial(mat); });
   world.add(grass.group);
+  if (!grassKit) { const g = grass; void grassKitReady.then(() => { if (grass === g && grassKit) g.useKit(grassKit); }); }
   // A cold open can beat the pack: draw with the planet's models, then swap once it is here.
   if (!pack) void fetchPack().then(() => { if (map === m) redrawPlants(); });
 
@@ -962,12 +968,12 @@ function build(m: LocalMap) {
   // The atmosphere on everything (a no-op outside the Earth style).
   world.traverse((o) => {
     const mesh = o as THREE.Mesh;
-    if (!mesh.isMesh || o.name === 'plants' || o.name === 'sides' || o.name === 'windows' || o.name === 'occluder' || o.name === 'ctxlines' || o.name === 'windlines' || o.name === 'house-models') return;
+    if (!mesh.isMesh || o.name === 'plants' || o.name === 'sides' || o.name === 'windows' || o.name === 'occluder' || o.name === 'ctxlines' || o.name === 'windlines' || o.name === 'house-models' || o.name === 'grass') return;
     for (const mat of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) applyAerial(mat, true);
   });
   world.traverse((o) => {
     const mesh = o as THREE.Mesh;
-    if (!mesh.isMesh || o.name === 'house-models') return;
+    if (!mesh.isMesh || o.name === 'house-models' || o.name === 'grass') return;
     for (const mat of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) if (!(mat as THREE.MeshBasicMaterial).isMeshBasicMaterial && !(mat as THREE.ShaderMaterial).isShaderMaterial) csmMaterial(mat);
   });
   // Where the map sits on the planet: x east, y up, z south (three.js), metres to radii.
@@ -2322,6 +2328,7 @@ addEventListener('keydown', (e) => {
   if (e.code === 'KeyH' && outline) outline.visible = !outline.visible;
 });
 
+const stillAir = matchMedia('(prefers-reduced-motion: reduce)');
 const timer = new THREE.Timer();
 const fwd = new THREE.Vector3();
 let frames = 0, fpsT = 0;
@@ -2331,8 +2338,8 @@ const loop = () => {
   const dt = Math.min(0.1, timer.getDelta());
   frames++; fpsT += dt;
   waterUniforms.uWTime.value += dt;
-  wind.uWindT.value += dt;
-  if (map && grass) grass.update(camera.position, camera.position.y - waterAt(camera.position.x, -camera.position.z));
+  // (Reduced motion, the system's setting: the wind stands still, grass and trees bent where they are.)
+  if (!stillAir.matches) wind.uWindT.value += dt;
   if (map && windLines) {
     // Sized by the camera's height over the ground, placed a little way ahead of it: near enough
     // to read as air moving past, not contrails across the far hills.
@@ -2352,6 +2359,8 @@ const loop = () => {
   if (game) updateCaravan(dt);
   if (walker.active) walker.update(dt);
   else controls.update(dt);
+  // (After the camera has moved: the grass draws only the blocks this frame's view can see.)
+  if (map && grass) grass.update(camera, camera.position.y - waterAt(camera.position.x, -camera.position.z));
   // The near plane moves out as the camera climbs: from high up, a fixed 0.3 m left too little depth
   // precision to keep a shallow sea bed under its water (it showed through in streaks).
   if (map) {
@@ -2505,6 +2514,8 @@ void LAYERS; void L_DEPTH;
   get spots() { return spots; },
   get tradePlaced() { return tradePlaced; },
   get strollers() { return strollers; },
+  /** The grass (hexgrass.ts): its maps, for checks. */
+  get grass() { return grass; },
   get herd() { return herd; }, get walkers() { return walkers; }, controls, get K() { return style.town.scale; },
   tap, goTo, goSpot, onScreen, camera, get worldGroup() { return world; },
   resetView, scene, setTilt, setTime, setAround, walker, wind, clouds, csm, waterUniforms, groundTex, canopy, shoreUniforms,

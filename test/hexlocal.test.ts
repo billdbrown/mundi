@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateWorld, DEFAULT_PARAMS } from '../src/world.ts';
-import { buildLocalMap, riverCrossings, type LocalOptions } from '../src/hexlocal.ts';
+import { buildLocalMap, riverCrossings, GRASS_STRIDE, LAYERS, L_DEPTH, type LocalOptions } from '../src/hexlocal.ts';
 import { findSpot } from '../src/debug.ts';
 
 const world = generateWorld({ ...DEFAULT_PARAMS, seed: 7, detail: 30 });
@@ -13,6 +13,23 @@ test('a hex map is the same every time', () => {
   assert.deepEqual(a.heights, b.heights);
   assert.deepEqual(a.trees, b.trees);
   assert.ok(a.heights.every(Number.isFinite));
+});
+
+test('grass: none under water, reeds along the river, the same every time', () => {
+  const a = buildLocalMap(world, riverCell, { res: 129 }), b = buildLocalMap(world, riverCell, { res: 129 });
+  assert.deepEqual(a.grass, b.grass);
+  const N = a.res * a.res;
+  assert.equal(a.grass.length, N * GRASS_STRIDE);
+  let wet = 0, reeds = 0, any = 0;
+  for (let v = 0; v < N; v++) {
+    const k = a.grass.subarray(v * GRASS_STRIDE, v * GRASS_STRIDE + 4);
+    if (a.layers[v * LAYERS + L_DEPTH] > 0) { wet++; assert.equal(k[0] + k[1] + k[2] + k[3], 0, 'no grass under water'); }
+    if (k[3] > 128) reeds++;
+    if (k[0] + k[1] + k[2] + k[3] > 0) any++;
+  }
+  assert.ok(reeds > 0 && any > N * 0.2, `wet ${wet}, reeds ${reeds}, grassy ${any} of ${N}`);
+  // (The blurred backdrop carries none.)
+  assert.equal(buildLocalMap(world, riverCell, { res: 65, extent: 5, plants: false }).grass.length, 0);
 });
 
 test('rivers cross each hex edge on the edge the planet says, 30-70% along it as the planet draws them', () => {

@@ -33,6 +33,7 @@ import { Color } from 'three';
 import { patchLift, type ValleyField, type ReliefInput } from './relief.ts';
 import type { History } from './civ.ts';
 import { layoutTowns, HOUSE_STRIDE } from './hextown.ts';
+import { BIOME_GRASS } from './grasskit.ts';
 export { HOUSE_STRIDE };
 
 export type RiverMode = 'scaled' | 'flow';
@@ -136,6 +137,8 @@ export interface LocalMap {
   hex: Float32Array;
   /** Per plant: x, y, h, scale (metres per model unit), kind (flora.ts), colour (0xRRGGBB, shade applied). */
   trees: Float32Array;
+  /** The grass per sample, GRASS_STRIDE bytes (grassKinds): kinds, dry, flowering, biome, drift. */
+  grass: Uint8Array;
   /** Cells within reach and their centres (local), for the inset map. */
   cells: Int32Array;
   cellXY: Float32Array;
@@ -337,6 +340,70 @@ interface PlantInput {
   sampleH: (x: number, y: number) => number;
   groveIn: (x: number, y: number, dens: number) => number;
   rivers: LocalRiver[];
+}
+
+/** Bytes per sample in LocalMap.grass. */
+export const GRASS_STRIDE = 8;
+
+interface GrassInput {
+  w: World; res: number; step: number; half: number; noise: Noise3; layers: Float32Array; tempV: Float32Array; moistV: Float32Array;
+  lakeMask: Float32Array; riverNear: Float32Array; owner: Int16Array; cellList: number[]; groveIn: (x: number, y: number, dens: number) => number;
+}
+
+/**
+ * The grass per sample (2026-12-06, the grass kit; hexgrass.ts draws it), GRASS_STRIDE bytes each,
+ * 0..255: the weights of the kit's four kinds (meadow, prairie, tussock, reeds: grasskit.ts by biome),
+ * how dry it is, how much in flower, the biome, and a density drift (slow noise). The biome is read a
+ * little way off, warped, so at a border the two grasses interleave as the plants do. Reeds take the
+ * banks (placePlants' rule), tussock where it is too cold for reeds; none on water or lying snow.
+ */
+function grassKinds(P: GrassInput): Uint8Array {
+  const { w, res, step, half, noise, layers, tempV, moistV, lakeMask, riverNear, owner, cellList, groveIn } = P;
+  const out = new Uint8Array(res * res * GRASS_STRIDE);
+  const at = (x: number, y: number) => {
+    const i = Math.max(0, Math.min(res - 1, Math.round((x + half) / step))), j = Math.max(0, Math.min(res - 1, Math.round((y + half) / step)));
+    return j * res + i;
+  };
+  const k = [0, 0, 0, 0];
+  for (let j = 0; j < res; j++) for (let i = 0; i < res; i++) {
+    const v = j * res + i, L0 = v * LAYERS, o = v * GRASS_STRIDE;
+    if (layers[L0 + L_DEPTH] > 0) continue;
+    const x = -half + i * step, y = -half + j * step;
+    const wx = x + 45 * noise(x / 60, y / 60, 131) + 10 * noise(x / 14, y / 14, 135);
+    const wy = y + 45 * noise(x / 60, y / 60, 133) + 10 * noise(x / 14, y / 14, 137);
+    const biome = w.biome[cellList[owner[at(wx, wy)]]];
+    const g = BIOME_GRASS[biome];
+    const temp = tempV[v], moist = moistV[v], snow = layers[L0 + L_SNOW];
+    for (let c = 0; c < 4; c++) k[c] = g ? g.kinds[c] : 0;
+    const rn = riverNear[v];
+    const bank = snow > 0.3 ? 0 : (1 - layers[L0 + L_GRAVEL]) * Math.max(rn >= 1.1 && rn < 3.2 ? smooth(3.2, 1.6, rn) : 0, lakeMask[v] > 0.03 ? smooth(0.03, 0.25, lakeMask[v]) : 0);
+    if (bank > 0 && temp > 0.2) {
+      const kk = temp > 0.28 ? 3 : 2;
+      for (let c = 0; c < 4; c++) k[c] *= 1 - bank;
+      k[kk] = Math.max(k[kk], bank);
+    }
+    const snowK = smooth(0.35, 0.2, snow);
+    for (let c = 0; c < 4; c++) out[o + c] = Math.round(255 * Math.min(1, k[c] * snowK));
+    // Dry where the climate is: straw (copper on the prairie), in drifts.
+    out[o + 4] = Math.round(255 * Math.max(0, Math.min(1, 1 - smooth(0.25, 0.55, moist) + 0.35 * noise(x / 90, y / 90, 151))));
+    // Flowering drifts: the rule the hex's flowers follow (placePlants, H_FLOWERS), scaled so open
+    // lush grassland reaches about half (more read as frost from above), times the biome's own amount.
+    // (The ground's grass pattern is floored: an alpine meadow has little of it, and flowers most.)
+    const fk = g?.flowers ?? 0;
+    if (fk > 0 && temp >= 0.2) {
+      // (Lusher than the hex's flower patches need: grass flowers in drier meadows too.)
+      const lush = smooth(0.18, 0.42, moist);
+      const meadow = smooth(0.1, 0.5, noise(x / 38, y / 38, 141) + 0.3 * noise(x / 11, y / 11, 143));
+      if (lush * meadow > 0) {
+        const treeD = plantingOf(biome).treeD;
+        const clearing = treeD > 2 ? smooth(0.3, 0.05, groveIn(x, y, treeD / FULL)) : 0;
+        out[o + 5] = Math.round(255 * Math.min(1, (0.22 * clearing + 0.14 * Math.max(0.5, layers[L0 + L_GRASS])) * meadow * lush / 0.28 * fk));
+      }
+    }
+    out[o + 6] = biome;
+    out[o + 7] = Math.round(255 * Math.max(0, Math.min(1, 0.5 + 0.5 * (0.7 * noise(x / 26, y / 26, 161) + 0.3 * noise(x / 9, y / 9, 163)))));
+  }
+  return out;
 }
 
 /**
@@ -1244,6 +1311,8 @@ export function buildLocalMap(w: World, cell: number, opts: Partial<LocalOptions
     w, size, half, step, res, rng, noise, layers, tempV, moistV, lakeMask, lakeLevel, riverNear, grow, treeLine,
     owner, cellList, sampleH, groveIn, rivers,
   }) : new Float32Array(0);
+  // The grass's kinds and drifts (hexgrass.ts): not for the blurred backdrop, which has none.
+  const grass = o.extent === 1 ? grassKinds({ w, res, step, half, noise, layers, tempV, moistV, lakeMask, riverNear, owner, cellList, groveIn }) : new Uint8Array(0);
 
   // The planet's picture, for the inset.
   const polyStart = new Int32Array(M + 1), polyArr: number[] = [], tmp2 = new Float32Array(2);
@@ -1271,7 +1340,7 @@ export function buildLocalMap(w: World, cell: number, opts: Partial<LocalOptions
     localWidth: apothem * 2,
     frame: Float32Array.of(cx, cy, cz, ex, ey, ez, nx, ny, nz), mag: o.mag, radiusKm: o.radiusKm,
     heights, colors, base, layers, houses, props, townNames, sea, lakeLevel, lakeMask, rivers, hex,
-    trees: treeOut,
+    trees: treeOut, grass,
     cells: Int32Array.from(cellList), cellXY,
     info: {
       biome: BIOMES[w.biome[cell]].name,
