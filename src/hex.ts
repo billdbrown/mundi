@@ -119,8 +119,8 @@ let brushKit: BrushKit | null = null;
 const brushKitReady = loadBrushKit().then((k) => { brushKit = k; }, (e) => { console.error('brush kit', e); });
 let packPlants: PackPlants | null = null;
 let kitTrees: KitTrees | null = null;
-/** The kit's trees: LOD1 within this far of the camera (map metres), impostors beyond. */
-const KIT_NEAR = 70;
+/** The kit's trees: LOD1 within KIT_NEAR of the camera (map metres), the mid LOD to KIT_MID, impostors beyond. */
+const KIT_NEAR = 70, KIT_MID = 200;
 /** The full models within this far of the camera, map metres; simplified ones beyond. */
 const NEAR_M = 140;
 const back = new URLSearchParams(h);
@@ -1306,7 +1306,7 @@ function buildPlants(m: LocalMap, inFrame: (x: number, y: number) => boolean): T
     packPlants = new PackPlants(pack!, byModel, NEAR_M);
     group.add(packPlants.group);
   }
-  if (byTree.size) { kitTrees = new KitTrees(byTree, KIT_NEAR); group.add(kitTrees.group); }
+  if (byTree.size) { kitTrees = new KitTrees(byTree, KIT_NEAR, KIT_MID); group.add(kitTrees.group); }
   if (missing.size) void Promise.all([...missing].map(loadKitTree)).then(() => { if (map === m) redrawPlants(); }, (e) => console.error('kit trees', e));
   return group;
 }

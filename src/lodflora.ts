@@ -23,13 +23,16 @@ import { makeRng } from './rng.ts';
 import { makeSimplex, type Noise3 } from './noise.ts';
 import { kitTreeFor, TREE_LIFT, TWINS } from './treekit.ts';
 import { loadKitTree, kitTreeReady } from './hextrees.ts';
+import { octImpostor } from './octimpostor.ts';
 
 /**
- * The kit's trees (2026-12-07, treekit.ts): drawn as their impostors (three crossed cut-out cards baked from the full
- * tree), one instanced mesh per tree, twin and seed, in slots after the kinds. A tree's file is fetched the first time
+ * The kit's trees (2026-12-07, treekit.ts): drawn as their octahedral impostors (octimpostor.ts: baked from 49
+ * directions, colour and normals), one instanced mesh per tree, twin and seed, in slots after the kinds. A tree's file is fetched the first time
  * a triangle wants it; until then its plants keep Mundi's model, and the plants are baked again once it is here.
  */
 const SLOTS = 96, ALL = KINDS + SLOTS;
+/** The impostors' brightness on the planet (their baked shading read darker there than the old cards did). */
+const PLANET_GAIN = 1.35;
 
 /** Biomes that are forest (trees with clearings) and open country (trees only in groves). */
 const FOREST = new Set<number>([B.TAIGA, B.FOREST, B.TEMPERATE_RAIN, B.RAINFOREST, B.DRY_FOREST]);
@@ -391,7 +394,7 @@ export class LodFlora {
       color.setHex(a[i + 7]).multiplyScalar(a[i + 5]);
       if (k >= KINDS) {
         // The kit carries its own colour: the biome's only nudges it (a quarter of its hue), as in the hex.
-        const l = Math.max(1e-3, 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b), lift = TREE_LIFT[this.slotInfo[k - KINDS].base as keyof typeof TREE_LIFT] ?? 1;
+        const l = Math.max(1e-3, 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b), lift = (TREE_LIFT[this.slotInfo[k - KINDS].base as keyof typeof TREE_LIFT] ?? 1) * PLANET_GAIN;
         color.setRGB((0.75 + 0.25 * color.r / l) * a[i + 5] * lift, (0.75 + 0.25 * color.g / l) * a[i + 5] * lift, (0.75 + 0.25 * color.b / l) * a[i + 5] * lift);
       }
       color.toArray(b.col[k], j * 3);
@@ -456,37 +459,29 @@ export class LodFlora {
     }
     return KINDS + s;
   }
-  /** A slot's impostor, one unit tall as Mundi's models are, lit from above (no dark backs). */
+  /** A slot's impostor card (octimpostor.ts: the shader places it facing the camera, in the model's units). */
   private slotGeometry(k: number): THREE.BufferGeometry {
     let g = this.slotGeo.get(k);
     if (g) return g;
-    const info = this.slotInfo[k - KINDS], t = kitTreeReady(info.name)!, H = t.seeds.find((s) => s.seed === info.seed)!.H;
-    g = t.geo.get(`${info.seed}_2`)!.clone();
-    g.scale(1 / H, 1 / H, 1 / H);
-    const pos = g.getAttribute('position'), nrm = new Float32Array(pos.count * 3);
-    for (let i = 0; i < pos.count; i++) {
-      const v = new THREE.Vector3(pos.getX(i) * 1.2, 0.8, pos.getZ(i) * 1.2).normalize();
-      nrm.set([v.x, v.y, v.z], i * 3);
-    }
-    g.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+    const info = this.slotInfo[k - KINDS];
+    g = kitTreeReady(info.name)!.geo.get(`${info.seed}_3`)!.clone();
     g.deleteAttribute('color');
     this.slotGeo.set(k, g);
     return g;
   }
-  /** A tree's impostor material: the atlas cut out, the view's hooks, both sides lit alike. */
+  /**
+   * A slot's octahedral impostor: the tree as baked from 49 directions, lit by its baked normals, in a model one unit
+   * tall as Mundi's plants are (so the plant's size is its height), with the view's hooks.
+   */
   private slotMaterial(k: number): THREE.Material {
-    const name = this.slotInfo[k - KINDS].name;
-    let mat = this.slotMats.get(name);
+    const info = this.slotInfo[k - KINDS], key = `${info.name}|${info.seed}`;
+    let mat = this.slotMats.get(key);
     if (mat) return mat;
-    const m = new THREE.MeshStandardMaterial({ map: kitTreeReady(name)!.imp, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.95, metalness: 0 });
+    const s = kitTreeReady(info.name)!.seeds.find((x) => x.seed === info.seed)!;
+    const m = new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0 });
     this.dress(m);
-    const prev = m.onBeforeCompile;
-    m.onBeforeCompile = (sh, r) => {
-      prev.call(m, sh, r);
-      sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', THREE.ShaderChunk.normal_fragment_begin.replace('normal *= faceDirection;', ''));
-    };
-    m.needsUpdate = true;
-    this.slotMats.set(name, m);
+    octImpostor(m, { C: s.C.clone().divideScalar(s.H), R: s.OR / s.H, N: s.N, albedo: s.oct, normal: s.octN, up: 0.7 });
+    this.slotMats.set(key, m);
     return mat = m;
   }
 

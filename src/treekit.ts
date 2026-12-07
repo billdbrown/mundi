@@ -10,7 +10,7 @@ import { B } from './biomes.ts';
 import { CONIFER, BROADLEAF, PALM, CACTUS, ACACIA } from './flora.ts';
 import { FIRST, FAMILIES, VARIANTS, type Family } from './species.ts';
 
-export const KIT_TREES = ['acacia', 'baobab', 'ceiba', 'columnar', 'cypress', 'eucalypt', 'flametree', 'japanesemaple', 'joshua',
+export const KIT_TREES = ['acacia', 'baobab', 'ceiba', 'columnar', 'cypress', 'eucalypt', 'flametree', 'flametree_green', 'japanesemaple', 'joshua',
   'larch', 'mangrove', 'maple', 'palm', 'pine', 'saguaro', 'spruce', 'treefern', 'umbrellapine'] as const;
 export type KitTree = (typeof KIT_TREES)[number];
 
@@ -34,7 +34,8 @@ export function kitTreeFor(kind: number, biome: number, r: number): KitTree | nu
   }
   if (kind === CONIFER) return biome === B.LARCH ? 'larch' : SPRUCE_COUNTRY.has(biome) ? 'spruce' : 'pine';
   if (kind === BROADLEAF) {
-    if (TROPICAL.has(biome)) return r < 0.08 ? 'flametree' : 'ceiba';
+    // (In the wet forests the flame tree stands out of flower: in bloom it made red patches through the canopy.)
+    if (TROPICAL.has(biome)) return r < 0.08 ? (biome === B.MONSOON ? 'flametree' : 'flametree_green') : 'ceiba';
     if (biome === B.DRY_FOREST || biome === B.SAVANNA || biome === B.PALM_SAVANNA) return 'flametree';
     if (biome === B.KARST || biome === B.MIXED_FOREST || biome === B.CLOUD_FOREST) return r < 0.2 ? 'japanesemaple' : 'maple';
     return 'maple';
@@ -50,7 +51,7 @@ export function kitTreeFor(kind: number, biome: number, r: number): KitTree | nu
  * Applied with the instance colour, so it lifts the leaves and impostors, not the wood.
  */
 export const TREE_LIFT: Partial<Record<KitTree, number>> = {
-  spruce: 1.7, pine: 1.35, cypress: 1.4, larch: 1.25, umbrellapine: 1.3, mangrove: 1.25, columnar: 1.15, maple: 1.1, ceiba: 1.15, treefern: 1.15,
+  spruce: 2.1, pine: 1.4, cypress: 1.4, larch: 1.3, umbrellapine: 1.3, mangrove: 1.7, columnar: 1.15, maple: 1.1, ceiba: 1.15, treefern: 1.15,
 };
 
 /**
