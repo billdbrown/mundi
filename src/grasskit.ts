@@ -41,8 +41,8 @@ export const BIOME_GRASS: Partial<Record<number, BiomeGrass>> = {
   [B.STEPPE]: { kinds: [0, 0.3, 0.7, 0], colour: 0x7a7c56, floor: 0.55, dry: 0.45 },
   [B.TUNDRA]: { kinds: [0.2, 0, 0.8, 0], colour: 0x5e5f44, floor: 0.6, height: 0.6, dry: 0.4 },
   [B.ALPINE_MEADOW]: { kinds: [0.8, 0, 0.2, 0], colour: 0x5a7438, floor: 0.7, height: 0.8, flowers: 1, dry: 0.3 },
-  // (Brown-purple-green: heather among the grass.)
-  [B.HEATH]: { kinds: [0, 0, 1, 0], colour: 0x625650, floor: 0.6, height: 0.8, dry: 0.15 },
+  // (Brown-purple-green: heather among the grass. Little tussock: the heather is the cover, hexbrush.ts.)
+  [B.HEATH]: { kinds: [0, 0, 0.15, 0], colour: 0x625650, floor: 0.6, height: 0.8, dry: 0.15 },
   [B.COLD_DESERT]: { kinds: [0, 0, 0.6, 0], colour: 0x8a8862, floor: 0.2, height: 0.7 },
   [B.DESERT_SCRUB]: { kinds: [0, 0, 0.5, 0], colour: 0x9a9258, floor: 0.15, height: 0.8 },
   [B.MARSH]: { kinds: [0.35, 0, 0, 0.65], colour: 0x6b7038, floor: 0.8 },

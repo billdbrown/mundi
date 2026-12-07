@@ -52,7 +52,7 @@ const hexLin = (hex: number): [number, number, number] => [srgbLin((hex >> 16) &
  * the generator (LocalMap.grass, hexlocal.ts).
  */
 export function grassField(m: LocalMap, paint: Float32Array, grain: Float32Array, shade: Uint8Array, shadeRes: number,
-  inFrame: (x: number, y: number) => boolean): GrassField {
+  inFrame: (x: number, y: number) => boolean, cover?: Float32Array): GrassField {
   const R = m.res, N = R * R;
   const col = new Uint8Array(N * 4), hgt = new Float32Array(N * 4);
   const kind = new Uint8Array(N * 4), macro = new Uint8Array(N * 4), tint = new Uint8Array(N * 4);
@@ -106,7 +106,8 @@ export function grassField(m: LocalMap, paint: Float32Array, grain: Float32Array
       for (let c = 0; c < 4; c++) { kind[v * 4 + c] = G[v * 8 + c]; if (G[v * 8 + c] > 8) has[c] = true; }
       // Density drifts over tens of metres, never below the biome's floor (a meadow stays a sward).
       const drift = G[v * 8 + 7] / 255, t = Math.max(0, Math.min(1, (drift - 0.25) / 0.35));
-      macro[v * 4] = Math.round(255 * Math.min(1, dens) * (bo[4] + (1 - bo[4]) * t * t * (3 - 2 * t)));
+      // (Thinner under shrubs: hexbrush.ts's crown cover, as a share of the ground.)
+      macro[v * 4] = Math.round(255 * Math.min(1, dens) * (bo[4] + (1 - bo[4]) * t * t * (3 - 2 * t)) * (1 - (cover?.[v] ?? 0)));
       macro[v * 4 + 1] = Math.round(255 * Math.max(0, Math.min(1, (tall - 0.17) / 0.8)));
       macro[v * 4 + 2] = Math.round(G[v * 8 + 4] * bo[5]);
       macro[v * 4 + 3] = G[v * 8 + 5];
@@ -209,7 +210,7 @@ export const grassUniforms = {
 };
 
 /** GLSL for both stages: hashes and value noise (the kit's), and where a point falls on the maps. */
-const GRASS_COMMON = /* glsl */`
+export const GRASS_COMMON = /* glsl */`
   float gH1(vec2 p) { return fract(sin(dot(p, vec2(41.31, 289.17))) * 43758.5453); }
   float gVn(vec2 p) {
     vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);

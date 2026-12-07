@@ -12,11 +12,12 @@ import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { CSM } from 'three/addons/csm/CSM.js';
 import { GRADE_SHADER } from './grade.ts';
 import { Atmosphere, applyAerial } from './atmosphere.ts';
-import { treeGeometry, treeMaterial, TUFT } from './flora.ts';
+import { treeGeometry, treeMaterial, TUFT, SCRUB } from './flora.ts';
 import { FIRST, FAMILIES, VARIANTS } from './species.ts';
 import { loadPack, packModel, packMaterial, packStill, PackPlants, type Pack } from './hexplants.ts';
 import { wind, WindLines, clouds, cloudMaterial } from './hexwind.ts';
 import { Grass, grassField, grassGround, loadGrassKit, type GrassKit } from './hexgrass.ts';
+import { Brush, brushField, loadBrushKit, type BrushKit } from './hexbrush.ts';
 import { waterMaterial, waterUniforms, shoreUniforms, SHORE_GLSL } from './hexwater.ts';
 import { DEFAULT_PARAMS, type WorldParams } from './world.ts';
 import { parseSeed } from './seedname.ts';
@@ -110,6 +111,9 @@ void fetchPack();
 /** The grass kit (hexgrass.ts, public/assets/hex/grass.glb), fetched from the start too. */
 let grassKit: GrassKit | null = null;
 const grassKitReady = loadGrassKit().then((k) => { grassKit = k; }, (e) => { console.error('grass kit', e); });
+/** The bushes-and-brush kit (hexbrush.ts, public/assets/hex/brush.glb): the shrubs, in place of the planet's blobs. */
+let brushKit: BrushKit | null = null;
+const brushKitReady = loadBrushKit().then((k) => { brushKit = k; }, (e) => { console.error('brush kit', e); });
 let packPlants: PackPlants | null = null;
 /** The full models within this far of the camera, map metres; simplified ones beyond. */
 const NEAR_M = 140;
@@ -311,6 +315,7 @@ resize();
 let map: LocalMap | null = null;
 let windLines: WindLines | null = null;
 let grass: Grass | null = null;
+let brush: Brush | null = null;
 let world = new THREE.Group();
 scene.add(world);
 let outline: THREE.Line | null = null;
@@ -861,13 +866,18 @@ function build(m: LocalMap) {
   canopy.tCanopy.value = canopyMap(m);
   canopy.uCanopyBox.value.set(half, size);
   // The grass carpet (hexgrass.ts), from the ground as painted.
-  grass?.dispose();
-  const gf = grassField(m, tg.getAttribute('color').array as Float32Array, tg.getAttribute('grain').array as Float32Array,
-    canopy.tCanopy.value.image.data as Uint8Array, CANOPY_RES, inFrame);
+  grass?.dispose(); brush?.dispose();
+  // The shrubs first (hexbrush.ts): where they stand thick, the grass under them thins.
+  const grain = tg.getAttribute('grain').array as Float32Array, shadeMap = canopy.tCanopy.value.image.data as Uint8Array;
+  const bf = brushField(m, grain, shadeMap, CANOPY_RES, inFrame);
+  const gf = grassField(m, tg.getAttribute('color').array as Float32Array, grain, shadeMap, CANOPY_RES, inFrame, bf.cover);
   // (Dressed here, not by the traversals below: its clumps can arrive after the tile is built.)
   grass = new Grass(gf, m, grassKit, (mat) => { applyAerial(mat, true); csmMaterial(mat); });
   world.add(grass.group);
   if (!grassKit) { const g = grass; void grassKitReady.then(() => { if (grass === g && grassKit) g.useKit(grassKit); }); }
+  brush = new Brush(bf, brushKit, (mat) => { applyAerial(mat, true); csmMaterial(mat); });
+  world.add(brush.group);
+  if (!brushKit) { const b = brush; void brushKitReady.then(() => { if (brush === b && brushKit) b.useKit(brushKit); }); }
   // A cold open can beat the pack: draw with the planet's models, then swap once it is here.
   if (!pack) void fetchPack().then(() => { if (map === m) redrawPlants(); });
 
@@ -968,12 +978,12 @@ function build(m: LocalMap) {
   // The atmosphere on everything (a no-op outside the Earth style).
   world.traverse((o) => {
     const mesh = o as THREE.Mesh;
-    if (!mesh.isMesh || o.name === 'plants' || o.name === 'sides' || o.name === 'windows' || o.name === 'occluder' || o.name === 'ctxlines' || o.name === 'windlines' || o.name === 'house-models' || o.name === 'grass') return;
+    if (!mesh.isMesh || o.name === 'plants' || o.name === 'sides' || o.name === 'windows' || o.name === 'occluder' || o.name === 'ctxlines' || o.name === 'windlines' || o.name === 'house-models' || o.name === 'grass' || o.name === 'brush') return;
     for (const mat of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) applyAerial(mat, true);
   });
   world.traverse((o) => {
     const mesh = o as THREE.Mesh;
-    if (!mesh.isMesh || o.name === 'house-models' || o.name === 'grass') return;
+    if (!mesh.isMesh || o.name === 'house-models' || o.name === 'grass' || o.name === 'brush') return;
     for (const mat of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) if (!(mat as THREE.MeshBasicMaterial).isMeshBasicMaterial && !(mat as THREE.ShaderMaterial).isShaderMaterial) csmMaterial(mat);
   });
   // Where the map sits on the planet: x east, y up, z south (three.js), metres to radii.
@@ -1192,6 +1202,9 @@ function buildPlants(m: LocalMap, inFrame: (x: number, y: number) => boolean): T
     if (!inFrame(x, y)) continue;
     if (st.plants.keep < 1 && ((i * 2246822519) >>> 0) / 4294967296 > st.plants.keep) continue;
     const k = T[i * STRIDE + 4];
+    // The planet's blob shrubs: the brush kit draws the hex's shrubs (hexbrush.ts), except on snow,
+    // where the pack's snowy bush stands in (the kit has no snow twin).
+    if ((k === SCRUB || (k >= FIRST && FAMILIES[Math.floor((k - FIRST) / VARIANTS)] === 'roundShrub')) && layerAt(x, y, L_SNOW) <= 0.35) continue;
     const name = usePack ? packModel(pack!, k, i, layerAt(x, y, L_SNOW), Math.max(layerAt(x, y, L_LUSH), layerAt(x, y, L_FOREST))) : null;
     if (name) {
       place(i);
@@ -2361,6 +2374,7 @@ const loop = () => {
   else controls.update(dt);
   // (After the camera has moved: the grass draws only the blocks this frame's view can see.)
   if (map && grass) grass.update(camera, camera.position.y - waterAt(camera.position.x, -camera.position.z));
+  if (map && brush) brush.update(camera, camera.position.y - waterAt(camera.position.x, -camera.position.z));
   // The near plane moves out as the camera climbs: from high up, a fixed 0.3 m left too little depth
   // precision to keep a shallow sea bed under its water (it showed through in streaks).
   if (map) {
@@ -2516,6 +2530,8 @@ void LAYERS; void L_DEPTH;
   get strollers() { return strollers; },
   /** The grass (hexgrass.ts): its maps, for checks. */
   get grass() { return grass; },
+  /** The shrubs (hexbrush.ts): their maps and blocks, for checks. */
+  get brush() { return brush; },
   get herd() { return herd; }, get walkers() { return walkers; }, controls, get K() { return style.town.scale; },
   tap, goTo, goSpot, onScreen, camera, get worldGroup() { return world; },
   resetView, scene, setTilt, setTime, setAround, walker, wind, clouds, csm, waterUniforms, groundTex, canopy, shoreUniforms,
