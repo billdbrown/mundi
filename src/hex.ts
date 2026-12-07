@@ -18,6 +18,9 @@ import { loadPack, packModel, packMaterial, packStill, PackPlants, type Pack } f
 import { wind, WindLines, clouds, cloudMaterial } from './hexwind.ts';
 import { Grass, grassField, grassGround, loadGrassKit, type GrassKit } from './hexgrass.ts';
 import { Brush, brushField, loadBrushKit, type BrushKit } from './hexbrush.ts';
+import { KitTrees, kitTreeReady, loadKitTree, setTreeDress } from './hextrees.ts';
+import { kitTreeFor, TREE_LIFT } from './treekit.ts';
+import { GRASS_STRIDE } from './hexlocal.ts';
 import { waterMaterial, waterUniforms, shoreUniforms, SHORE_GLSL } from './hexwater.ts';
 import { DEFAULT_PARAMS, type WorldParams } from './world.ts';
 import { parseSeed } from './seedname.ts';
@@ -115,6 +118,9 @@ const grassKitReady = loadGrassKit().then((k) => { grassKit = k; }, (e) => { con
 let brushKit: BrushKit | null = null;
 const brushKitReady = loadBrushKit().then((k) => { brushKit = k; }, (e) => { console.error('brush kit', e); });
 let packPlants: PackPlants | null = null;
+let kitTrees: KitTrees | null = null;
+/** The kit's trees: LOD1 within this far of the camera (map metres), impostors beyond. */
+const KIT_NEAR = 70;
 /** The full models within this far of the camera, map metres; simplified ones beyond. */
 const NEAR_M = 140;
 const back = new URLSearchParams(h);
@@ -267,6 +273,8 @@ atmo.sky.layers.enableAll();
 applyAerial(treeMaterial, true);
 applyAerial(packMaterial, true); applyAerial(packStill, true);
 csmMaterial(treeMaterial); csmMaterial(packMaterial); csmMaterial(packStill);
+// The kit's trees (hextrees.ts): their materials are made as each tree arrives, and dressed the same way.
+setTreeDress((m) => { applyAerial(m, true); csmMaterial(m); });
 const planetCam = new THREE.PerspectiveCamera(50, 1, 1e-6, 1);
 /** Map metres to planet radii, for the current map (identity until a map is in). */
 const toPlanet = new THREE.Matrix4(), toPlanetRot = new THREE.Quaternion();
@@ -1154,7 +1162,16 @@ function buildPlants(m: LocalMap, inFrame: (x: number, y: number) => boolean): T
   const st = style, group = new THREE.Group();
   group.name = 'plantgroup';
   packPlants?.dispose(); packPlants = null;
+  kitTrees?.dispose(); kitTrees = null;
   const usePack = !!pack;
+  // The kit's trees (treekit.ts, hextrees.ts), by kind and the biome where each stands; those not fetched yet keep
+  // their old models until they arrive, and the plants are drawn again.
+  const byTree = new Map<string, { mtx: number[]; col: number[] }>(), missing = new Set<string>();
+  const biomeAt = (x: number, y: number) => {
+    if (!m.grass.length) return -1;
+    const i = Math.max(0, Math.min(res - 1, Math.round((x + half) / step))), j = Math.max(0, Math.min(res - 1, Math.round((y + half) / step)));
+    return m.grass[(j * res + i) * GRASS_STRIDE + 6];
+  };
   const { res, size, layers } = m, half = size / 2, step = size / (res - 1);
   const layerAt = (x: number, y: number, L: number) => {
     const i = Math.max(0, Math.min(res - 1, Math.round((x + half) / step))), j = Math.max(0, Math.min(res - 1, Math.round((y + half) / step)));
@@ -1205,6 +1222,25 @@ function buildPlants(m: LocalMap, inFrame: (x: number, y: number) => boolean): T
     // The planet's blob shrubs: the brush kit draws the hex's shrubs (hexbrush.ts), except on snow,
     // where the pack's snowy bush stands in (the kit has no snow twin).
     if ((k === SCRUB || (k >= FIRST && FAMILIES[Math.floor((k - FIRST) / VARIANTS)] === 'roundShrub')) && layerAt(x, y, L_SNOW) <= 0.35) continue;
+    const kt = kitTreeFor(k, biomeAt(x, y), ((i * 2246822519) >>> 0) / 4294967296);
+    if (kt) {
+      const t = kitTreeReady(kt);
+      if (t) {
+        place(i);
+        const s = t.seeds[Math.floor((((i * 3266489917) >>> 0) / 4294967296) * t.seeds.length)];
+        // (Life-size models: Mundi's height for the plant over the seed's own.)
+        mtx.scale(sc3.setScalar(1 / s.H));
+        const key = `${kt}|${s.seed}`;
+        if (!byTree.has(key)) byTree.set(key, { mtx: [], col: [] });
+        const d = byTree.get(key)!;
+        for (let e = 0; e < 16; e++) d.mtx.push(mtx.elements[e]);
+        // The kit carries its own colour; the biome's only nudges it (a quarter of its hue), each tree its own shade.
+        const l = Math.max(1e-3, 0.2126 * pc.r + 0.7152 * pc.g + 0.0722 * pc.b), vb = (0.88 + 0.24 * (((i * 1597334677) >>> 0) / 4294967296)) * (TREE_LIFT[kt] ?? 1);
+        d.col.push((0.75 + 0.25 * pc.r / l) * vb, (0.75 + 0.25 * pc.g / l) * vb, (0.75 + 0.25 * pc.b / l) * vb);
+        continue;
+      }
+      missing.add(kt);
+    }
     const name = usePack ? packModel(pack!, k, i, layerAt(x, y, L_SNOW), Math.max(layerAt(x, y, L_LUSH), layerAt(x, y, L_FOREST))) : null;
     if (name) {
       place(i);
@@ -1270,6 +1306,8 @@ function buildPlants(m: LocalMap, inFrame: (x: number, y: number) => boolean): T
     packPlants = new PackPlants(pack!, byModel, NEAR_M);
     group.add(packPlants.group);
   }
+  if (byTree.size) { kitTrees = new KitTrees(byTree, KIT_NEAR); group.add(kitTrees.group); }
+  if (missing.size) void Promise.all([...missing].map(loadKitTree)).then(() => { if (map === m) redrawPlants(); }, (e) => console.error('kit trees', e));
   return group;
 }
 
@@ -2348,6 +2386,7 @@ let frames = 0, fpsT = 0;
 const loop = () => {
   timer.update();
   packPlants?.update(camera.position);   // the plants are in map coordinates, as the orbit camera
+  kitTrees?.update(camera.position);
   const dt = Math.min(0.1, timer.getDelta());
   frames++; fpsT += dt;
   waterUniforms.uWTime.value += dt;
