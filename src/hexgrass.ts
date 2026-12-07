@@ -63,11 +63,11 @@ export function grassField(m: LocalMap, paint: Float32Array, grain: Float32Array
   let hLo = Infinity, hHi = -Infinity;
   let fields = false;
   // Per biome: its colour, height and floor, looked up once.
-  const biomeOf: (readonly [number, number, number, number, number])[] = [];
+  const biomeOf: (readonly [number, number, number, number, number, number])[] = [];
   for (let b = 0; b < 64; b++) {
     const g = BIOME_GRASS[b];
     const [r, gg, bb] = hexLin(g?.colour ?? 0x56703a);
-    biomeOf.push([Math.sqrt(r), Math.sqrt(gg), Math.sqrt(bb), g?.height ?? 1, g?.floor ?? 0.7]);
+    biomeOf.push([Math.sqrt(r), Math.sqrt(gg), Math.sqrt(bb), g?.height ?? 1, g?.floor ?? 0.7, g?.dry ?? 1]);
   }
   const G = m.grass;
   for (let v = 0; v < N; v++) {
@@ -108,7 +108,7 @@ export function grassField(m: LocalMap, paint: Float32Array, grain: Float32Array
       const drift = G[v * 8 + 7] / 255, t = Math.max(0, Math.min(1, (drift - 0.25) / 0.35));
       macro[v * 4] = Math.round(255 * Math.min(1, dens) * (bo[4] + (1 - bo[4]) * t * t * (3 - 2 * t)));
       macro[v * 4 + 1] = Math.round(255 * Math.max(0, Math.min(1, (tall - 0.17) / 0.8)));
-      macro[v * 4 + 2] = G[v * 8 + 4];
+      macro[v * 4 + 2] = Math.round(G[v * 8 + 4] * bo[5]);
       macro[v * 4 + 3] = G[v * 8 + 5];
       const ci = Math.min(CN - 1, Math.floor(i * cstep / COARSE)), cj = Math.min(CN - 1, Math.floor(j * cstep / COARSE));
       for (let c = 0; c < 4; c++) {
@@ -163,15 +163,15 @@ export function loadGrassKit(): Promise<GrassKit> {
  * ends), height range at scale 1, stiffness in the wind, and a gate (flowers only in flowering drifts,
  * seed heads more where the grass is tall). The near rings are 0.7 of the kit's (18-22 m, not 26-32): from
  * the hex camera almost all the ground in view is past 17 m, and LOD0 there cost ~1 ms for little. The far
- * rings are 0.8 of the kit's: their outer part is the ground's colour by then, and the ground's own gusts
- * and flowers (grassGround) carry on past them.
+ * rings are 0.7-0.8 of the kit's (prairie's on a 0.9 m grid, not 0.75): since the ground under grass is
+ * painted the sward's colour (grassGround), the far ring's outer part added cost and little else.
  */
 const TYPES: { name: string; ch: number; kit: GrassKind; sp: [number, number]; rings: [number, number]; hs: [number, number]; stiff: number; gate?: 1 | 2; dry?: [number, number, number] }[] = [
-  { name: 'meadow', ch: 0, kit: 'meadow', sp: [0.22, 0.55], rings: [18, 56], hs: [0.55, 1.05], stiff: 0.9 },
+  { name: 'meadow', ch: 0, kit: 'meadow', sp: [0.22, 0.55], rings: [18, 48], hs: [0.55, 1.05], stiff: 0.9 },
   { name: 'flowers', ch: 0, kit: 'meadow', sp: [0.55, 1.4], rings: [18, 42], hs: [0.75, 1.1], stiff: 1.0, gate: 1 },
-  { name: 'prairie', ch: 1, kit: 'prairie', sp: [0.33, 0.75], rings: [22, 80], hs: [0.75, 1.25], stiff: 0.75, dry: [1.3, 0.88, 0.6] },
-  { name: 'prairiehead', ch: 1, kit: 'prairie', sp: [0.85, 1.9], rings: [22, 80], hs: [0.8, 1.15], stiff: 0.8, gate: 2, dry: [1.3, 0.88, 0.6] },
-  { name: 'tussock', ch: 2, kit: 'tussock', sp: [0.5, 1.1], rings: [21, 72], hs: [0.7, 1.3], stiff: 1.4 },
+  { name: 'prairie', ch: 1, kit: 'prairie', sp: [0.33, 0.9], rings: [22, 64], hs: [0.75, 1.25], stiff: 0.75, dry: [1.3, 0.88, 0.6] },
+  { name: 'prairiehead', ch: 1, kit: 'prairie', sp: [0.85, 1.9], rings: [22, 64], hs: [0.8, 1.15], stiff: 0.8, gate: 2, dry: [1.3, 0.88, 0.6] },
+  { name: 'tussock', ch: 2, kit: 'tussock', sp: [0.5, 1.1], rings: [21, 60], hs: [0.7, 1.3], stiff: 1.4 },
   { name: 'reeds', ch: 3, kit: 'reeds', sp: [0.36, 1.0], rings: [22, 80], hs: [0.8, 1.15], stiff: 1.6 },
   { name: 'reedleaf', ch: 3, kit: 'reeds', sp: [0.6, 1.3], rings: [21, 50], hs: [0.7, 1.1], stiff: 1.2 },
 ];
@@ -195,10 +195,13 @@ export const grassUniforms = {
    * mip_alpha_k, 0.06, x 2: far blades thicken into a carpet rather than vanish). */
   uAtlasPx: { value: new THREE.Vector2(2048, 2048) },
   uMipK: { value: 0.12 },
-  /** How far the grass's colour goes from its biome's toward the painted ground's, and how much
-   * lighter than the ground it is (the sward's shading darkens it again). */
-  uGroundK: { value: 0.8 },
-  uGroundLift: { value: 1.25 },
+  /** How much of the painted ground's own hue the grass takes (swardColour), and how much lighter
+   * than the ground it is (the sward's shading darkens it again). */
+  uGroundK: { value: 0.35 },
+  uGroundLift: { value: 1.0 },
+  /** How far the ground under grass goes toward the sward's colour (grassGround), so the gaps
+   * between clumps don't show as bare ground. */
+  uSwardK: { value: 0.85 },
   /** The tile's land from its lowest to its highest ground plus the tallest clump (m), for the frustum test. */
   uGHRange: { value: new THREE.Vector2() },
   /** Per axis, 1 where a block's cells are walked from its far side (the camera looks that way). */
@@ -211,6 +214,21 @@ const GRASS_COMMON = /* glsl */`
   float gVn(vec2 p) {
     vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
     return mix(mix(gH1(i), gH1(i + vec2(1, 0)), f.x), mix(gH1(i + vec2(0, 1)), gH1(i + vec2(1, 1)), f.x), f.y);
+  }`;
+
+/**
+ * GLSL: the grass's colour (linear) from its biome's (sqrt of linear, the tint map) and the ground as
+ * the style paints it (linear): the biome's hue at the ground's brightness, a share of the ground's own
+ * hue on top. (Taking the ground's hue outright made every dry hex straw-yellow.)
+ */
+const SWARD_GLSL = /* glsl */`
+  uniform float uGroundK, uGroundLift;
+  vec3 swardColour(vec3 biomeSqrt, vec3 ground) {
+    vec3 b = biomeSqrt * biomeSqrt, g = ground * uGroundLift;
+    const vec3 LUM = vec3(0.2126, 0.7152, 0.0722);
+    // (Capped: pale stone or sand would otherwise bleach it.)
+    vec3 bl = b * clamp(dot(g, LUM) / max(dot(b, LUM), 1e-3), 0.6, 1.35);
+    return mix(bl, g, uGroundK);
   }`;
 
 /** Fragment GLSL: the flowering drifts' palette and the flower speckle (the kit's GRASS_FLOWER). */
@@ -251,19 +269,27 @@ export const FLOWER_GLSL = /* glsl */`
  * grassUniforms and gustUniforms.
  */
 export function grassGround(sh: { uniforms: Record<string, THREE.IUniform>; fragmentShader: string }) {
-  Object.assign(sh.uniforms, { tGrassKind: grassUniforms.tGrassKind, tGrassMacro: grassUniforms.tGrassMacro, uGMap: grassUniforms.uGMap }, gustUniforms);
+  const U = grassUniforms;
+  Object.assign(sh.uniforms, { tGrassKind: U.tGrassKind, tGrassMacro: U.tGrassMacro, tGrassTint: U.tGrassTint, tGrassCol: U.tGrassCol, uGMap: U.uGMap,
+    uGroundK: U.uGroundK, uGroundLift: U.uGroundLift, uSwardK: U.uSwardK }, gustUniforms);
   sh.fragmentShader = sh.fragmentShader
     .replace('#include <common>', `#include <common>
       ${GUST_GLSL}
       ${GRASS_COMMON}
       ${FLOWER_GLSL}
-      uniform sampler2D tGrassKind, tGrassMacro; uniform vec3 uGMap;`)
+      ${SWARD_GLSL}
+      uniform sampler2D tGrassKind, tGrassMacro, tGrassTint, tGrassCol; uniform vec3 uGMap; uniform float uSwardK;`)
     .replace('#include <emissivemap_fragment>', `{
       vec2 gp = vLPos.xz;
       vec2 guv = (vec2(gp.x + uGMap.x, -gp.y + uGMap.x) / uGMap.y * (uGMap.z - 1.0) + 0.5) / uGMap.z;
       vec4 gk = texture2D(tGrassKind, guv), gm = texture2D(tGrassMacro, guv);
       float grass = clamp(gk.r + gk.g + gk.b + gk.a, 0.0, 1.0) * gm.r;
       if (grass > 0.01) {
+        // The ground under the sward takes its colour (shaded, as the sward's lower half is), so the
+        // gaps between clumps read as more grass rather than as bare ground: no leopard spots.
+        vec3 gc = texture2D(tGrassCol, guv).rgb;
+        vec3 sward = swardColour(texture2D(tGrassTint, guv).rgb, gc * gc) * mix(vec3(1.0), vec3(1.35, 1.05, 0.55), gm.b * 0.45) * 1.15;
+        diffuseColor.rgb = mix(diffuseColor.rgb, sward, uSwardK * sqrt(min(1.0, grass * 1.5)));
         // Mottle (light and dark at 0.5-5 m) and streaks along the comb; the fine part fades out
         // where a pixel spans it, so from high up it doesn't fizz.
         float fp = length(fwidth(gp));
@@ -286,13 +312,14 @@ export function grassGround(sh: { uniforms: Record<string, THREE.IUniform>; frag
 const KIT_VERT_COMMON = /* glsl */`
   ${GUST_GLSL}
   ${GRASS_COMMON}
+  ${SWARD_GLSL}
   uniform sampler2D tGrassCol, tGrassHgt, tGrassKind, tGrassMacro, tGrassTint;
-  uniform vec3 uGMap, uGCam; uniform float uGShow, uGroundK, uGroundLift, uWMax; uniform vec2 uGHRange;
+  uniform vec3 uGMap, uGCam; uniform float uGShow, uWMax; uniform vec2 uGHRange;
   uniform vec2 uBlock, uGFlip; uniform float uBN;
   uniform float uSpacing, uN, uInner, uOuter, uSalt, uFarRing, uStiff, uCh, uGate, uWidthK;
   uniform vec2 uHS; uniform vec3 uKitInv, uDry;
   attribute vec2 gUv; attribute float gH; attribute float gStrip; attribute vec3 gFam; attribute vec3 gNrm;
-  varying vec2 vGUv; varying vec3 vGTint, vGGround, vGWP; varying float vGH, vGGust, vGTop, vGD, vGFlower;
+  varying vec2 vGUv; varying vec3 vGTint, vGGround, vGWP, vGSward; varying float vGH, vGGust, vGTop, vGD, vGFlower;
   float gChan(vec4 v, float c) { return c < 0.5 ? v.r : c < 1.5 ? v.g : c < 2.5 ? v.b : v.a; }
   // A ring's edge at radius R, ragged with noise, so the grass ends in drifts, never a circle.
   float gEdge(vec2 p, float d, float R) {
@@ -388,20 +415,21 @@ const KIT_VERT_MAIN = /* glsl */`
     vGUv = gUv + vec2(sib * gFam.x, 0.0);
     vGH = gH; vGTop = crown ? 1.0 : 0.0; vGGust = g; vGWP = gPos; vGD = d;
     vGFlower = uCh < 0.5 ? mac.a * kw : 0.0;
-    // The colour: the biome's grass, pulled most of the way to the ground as the style paints it (so
-    // the grass sits in Mundi's grade, not beside it), as a tint on the kit's own; jittered per clump;
-    // dry drifts go to straw (less than the kit's, as the paint is already dry where the land is).
-    vec3 tint = clamp(mix(tn.rgb * tn.rgb, vGGround * uGroundLift, uGroundK) * uKitInv, 0.5, 1.6);
+    // The colour (swardColour) as a tint on the kit's own; jittered per clump; dry drifts go to straw
+    // (less than the kit's, as the paint is already dry where the land is; per biome, in mac.b).
+    vec3 sw = swardColour(tn.rgb, vGGround);
     float cj = gH1(wc + 6.6);
-    tint *= (0.82 + 0.36 * cj) * vec3(1.0 + 0.10 * (cj - 0.5), 1.0, 1.0 - 0.12 * (cj - 0.5));
-    vGTint = mix(tint, tint * uDry, mac.b * 0.45);
+    sw *= (0.82 + 0.36 * cj) * vec3(1.0 + 0.10 * (cj - 0.5), 1.0, 1.0 - 0.12 * (cj - 0.5));
+    sw = mix(sw, sw * uDry, mac.b * 0.45);
+    vGSward = sw;
+    vGTint = clamp(sw * uKitInv, 0.3, 2.0);
   }`;
 
 const KIT_FRAG_COMMON = /* glsl */`
   ${GRASS_COMMON}
   ${FLOWER_GLSL}
-  uniform sampler2D tGrassAtlas; uniform vec2 uAtlasPx; uniform float uMipK, uOuter, uFarRing; uniform vec3 uGCam;
-  varying vec2 vGUv; varying vec3 vGTint, vGGround, vGWP; varying float vGH, vGGust, vGTop, vGD, vGFlower;`;
+  uniform sampler2D tGrassAtlas; uniform vec2 uAtlasPx; uniform float uMipK, uOuter, uFarRing, uKitLum; uniform vec3 uGCam;
+  varying vec2 vGUv; varying vec3 vGTint, vGGround, vGWP, vGSward; varying float vGH, vGGust, vGTop, vGD, vGFlower;`;
 
 const KIT_FRAG_COLOR = /* glsl */`
   {
@@ -413,8 +441,15 @@ const KIT_FRAG_COLOR = /* glsl */`
     vec3 V = normalize(uGCam - vGWP);
     if (vGTop > 0.5) a *= smoothstep(0.30, 0.62, abs(V.y));               // the crown is for cameras above
     if (a < 0.5) discard;
-    vec3 alb = tx.rgb * vGTint;
+    // Up close the kit's own hues (straw tips, green bodies) tinted per channel; past a few metres the
+    // atlas's light and dark only, in the sward's colour, so a strong tint can't bleach the pale tips.
+    // (At half the atlas's contrast, centred on the sward: a light crown cell is still the sward's colour.)
+    float lk = clamp(mix(1.0, dot(tx.rgb, vec3(0.2126, 0.7152, 0.0722)) / uKitLum, 0.5), 0.55, 1.05);
+    vec3 alb = mix(tx.rgb * vGTint, vGSward * lk, smoothstep(5.0, 18.0, vGD));
     alb = mix(vGGround * mix(0.7, 0.95, uFarRing), alb, smoothstep(0.0, 0.32, vGH));   // earthy at the root
+    // From the hex camera the crowns (streaks of bundled blades) are what shows: their light and dark
+    // toned down toward the sward's mean past ~12 m, so the cover reads as one sward, not as spots.
+    alb = mix(alb, vGSward * 0.7, vGTop * 0.6 * smoothstep(8.0, 25.0, vGD));
     vec4 fl = flowerSpeck(vGWP.xz, vGFlower);                              // flowers on the crowns
     alb = mix(alb, fl.rgb, fl.a * vGTop);
     // Far off: a mottled fade into the ground's colour, so the ring ends in drifts.
@@ -431,10 +466,11 @@ const KIT_FRAG_COLOR = /* glsl */`
 /** Translucency and the gust's sheen, per light: grass glows when the sun is behind it. */
 const KIT_TRANSLUCENT = /* glsl */`
   {
-    float tr = pow(saturate(dot(-geometryViewDir, directLight.direction)), 3.0) * (0.25 + 0.75 * smoothstep(0.1, 1.0, vGH)) * 0.9;
+    // (Not on the crowns: seen from above, a low sun's glow through them only made bright spots.)
+    float tr = pow(saturate(dot(-geometryViewDir, directLight.direction)), 3.0) * (0.25 + 0.75 * smoothstep(0.1, 1.0, vGH)) * 0.9 * (1.0 - 0.85 * vGTop);
     // (Wrapped: grass isn't a hard surface, so light reaches past the terminator.)
     float dl = dot(geometryNormal, directLight.direction);
-    float wrap = max(0.0, clamp(dl * 0.55 + 0.45, 0.0, 1.0) - saturate(dl)) * 0.6;
+    float wrap = max(0.0, clamp(dl * 0.55 + 0.45, 0.0, 1.0) - saturate(dl)) * 0.6 * (1.0 - vGTop);
     float up = mix(0.55, 1.0, smoothstep(0.2, 1.0, vGH));
     reflectedLight.directDiffuse += directLight.color * RECIPROCAL_PI * (material.diffuseColor * (vec3(1.15, 1.25, 0.6) * tr + wrap) + vec3(0.9, 0.95, 1.0) * 0.035 * vGGust * up);
   }`;
@@ -537,7 +573,7 @@ function kitMaterial(T: (typeof TYPES)[number], ring: number, n: number, salt: n
     uSpacing: { value: T.sp[ring] }, uN: { value: n }, uInner: { value: ring ? T.rings[0] : 0 }, uOuter: { value: T.rings[ring] },
     uSalt: { value: salt }, uFarRing: { value: ring }, uStiff: { value: T.stiff }, uCh: { value: T.ch }, uGate: { value: T.gate ?? 0 },
     uWidthK: { value: ring ? 1.12 : 1 }, uHS: { value: new THREE.Vector2(...T.hs) },
-    uWMax: { value: 1 }, uBlock: { value: new THREE.Vector2() }, uBN: { value: n }, uKitInv: { value: new THREE.Vector3(1 / mr, 1 / mg, 1 / mb) }, uDry: { value: new THREE.Vector3(...(T.dry ?? STRAW)) },
+    uWMax: { value: 1 }, uBlock: { value: new THREE.Vector2() }, uBN: { value: n }, uKitInv: { value: new THREE.Vector3(1 / mr, 1 / mg, 1 / mb) }, uKitLum: { value: 0.2126 * mr + 0.7152 * mg + 0.0722 * mb }, uDry: { value: new THREE.Vector3(...(T.dry ?? STRAW)) },
   };
   mat.userData.per = per;
   mat.onBeforeCompile = (sh) => {
