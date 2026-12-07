@@ -21,6 +21,15 @@ import { FAMILIES, FIRST, VARIANTS, LEAFY_FAMILIES, sp } from './species.ts';
 import { groveField, groveFreq, forestMask, openMask, REF_SPACING } from './groves.ts';
 import { makeRng } from './rng.ts';
 import { makeSimplex, type Noise3 } from './noise.ts';
+import { kitTreeFor, TREE_LIFT, TWINS } from './treekit.ts';
+import { loadKitTree, kitTreeReady } from './hextrees.ts';
+
+/**
+ * The kit's trees (2026-12-07, treekit.ts): drawn as their impostors (three crossed cut-out cards baked from the full
+ * tree), one instanced mesh per tree, twin and seed, in slots after the kinds. A tree's file is fetched the first time
+ * a triangle wants it; until then its plants keep Mundi's model, and the plants are baked again once it is here.
+ */
+const SLOTS = 96, ALL = KINDS + SLOTS;
 
 /** Biomes that are forest (trees with clearings) and open country (trees only in groves). */
 const FOREST = new Set<number>([B.TAIGA, B.FOREST, B.TEMPERATE_RAIN, B.RAINFOREST, B.DRY_FOREST]);
@@ -49,14 +58,14 @@ interface Baked { n: Int32Array; mat: Float32Array[]; col: Float32Array[]; cut: 
 
 export class LodFlora {
   private group = new THREE.Group();
-  private meshes: (THREE.InstancedMesh | null)[] = new Array(KINDS).fill(null);
+  private meshes: (THREE.InstancedMesh | null)[] = new Array(ALL).fill(null);
   /**
    * Fast quality (setLite): past LITE_NEAR from the camera plants are drawn as stand-ins
    * (flora.ts liteGeometry), in their own meshes. Low over a forest ~220,000 plants are drawn,
    * ~150 million corners a frame at full detail: a fast graphics card shrugs, a laptop's
    * built-in one managed a few frames a second (2026-11-03).
    */
-  private liteMeshes: (THREE.InstancedMesh | null)[] = new Array(KINDS).fill(null);
+  private liteMeshes: (THREE.InstancedMesh | null)[] = new Array(ALL).fill(null);
   private lite = false;
   private cam = new THREE.Vector3();
   private liteCell = -1;
@@ -232,6 +241,7 @@ export class LodFlora {
       this.dirty = false;
       this.lastRebuild = now;
       this.rebuild();
+      if (!missing) this.stale = false;
     }
   }
 
@@ -288,7 +298,7 @@ export class LodFlora {
       (this.lite && dx * dx + dy * dy + dz * dz > nearSq ? far : near).push(b);
     }
     let total = 0;
-    for (const b of [...near, ...far]) for (let k = 0; k < KINDS; k++) total += b.n[k];
+    for (const b of [...near, ...far]) for (let k = 0; k < ALL; k++) total += b.n[k];
     const keep = total > MAX_INSTANCES ? MAX_INSTANCES / total : 1;
     this.fillMeshes(this.meshes, near, keep, treeGeometry);
     this.fillMeshes(this.liteMeshes, far, keep, liteGeometry);
@@ -296,9 +306,9 @@ export class LodFlora {
 
   /** Copy the triangles' plants into one set of meshes (one per kind), made with geoOf. */
   private fillMeshes(meshes: (THREE.InstancedMesh | null)[], parts: Baked[], keep: number, geoOf: (k: number) => THREE.BufferGeometry) {
-    const counts = new Array(KINDS).fill(0);
-    for (const b of parts) for (let k = 0; k < KINDS; k++) counts[k] += b.n[k];
-    for (let k = 0; k < KINDS; k++) {
+    const counts = new Array(ALL).fill(0);
+    for (const b of parts) for (let k = 0; k < ALL; k++) counts[k] += b.n[k];
+    for (let k = 0; k < ALL; k++) {
       const need = Math.ceil(counts[k] * keep);
       let mesh = meshes[k];
       // (Kinds with nothing near get no mesh: with ~60 kinds most are absent from any one view.)
@@ -308,13 +318,13 @@ export class LodFlora {
         if (mesh) { this.group.remove(mesh); mesh.dispose(); }
         const cap = Math.max(16, Math.ceil(need * 1.3));
         // Own geometry per mesh, for the per-instance 'cut' attribute.
-        const geo = geoOf(k).clone();
+        const geo = (k >= KINDS ? this.slotGeometry(k) : geoOf(k)).clone();
         geo.setAttribute('cut', new THREE.InstancedBufferAttribute(new Float32Array(cap), 1));
         // Broadleaf trees and scrub change with the seasons (sky.ts TREE_SEASON); conifers don't.
-        const leafy = k === BROADLEAF || k === SCRUB || k === ACACIA || k === BIRCH || k === TUFT
+        const leafy = k >= KINDS ? 0 : k === BROADLEAF || k === SCRUB || k === ACACIA || k === BIRCH || k === TUFT
           || (k >= FIRST && LEAFY_FAMILIES.has(FAMILIES[Math.floor((k - FIRST) / VARIANTS)])) ? 1 : 0;
         geo.setAttribute('leafy', new THREE.BufferAttribute(new Float32Array(geo.getAttribute('position').count).fill(leafy), 1));
-        mesh = new THREE.InstancedMesh(geo, treeMaterial, cap);
+        mesh = new THREE.InstancedMesh(geo, k >= KINDS ? this.slotMaterial(k) : treeMaterial, cap);
         mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3);
         mesh.frustumCulled = false;
         meshes[k] = mesh;
@@ -323,9 +333,9 @@ export class LodFlora {
     }
     // Copy each triangle's ready-made blocks; when over budget, every triangle gives up the same
     // share (its plants are in random order, so taking the first ones thins evenly).
-    const fill = new Array(KINDS).fill(0);
+    const fill = new Array(ALL).fill(0);
     for (const b of parts) {
-      for (let k = 0; k < KINDS; k++) {
+      for (let k = 0; k < ALL; k++) {
         if (!counts[k]) continue;   // (no mesh for kinds with none near)
         const mesh = meshes[k]!, cap = mesh.instanceMatrix.count;
         const take = Math.min(keep < 1 ? Math.round(b.n[k] * keep) : b.n[k], cap - fill[k]);
@@ -353,18 +363,22 @@ export class LodFlora {
   /** One triangle's plants as instance data: a matrix, colour and clearing year each, by kind. */
   private bake(t: number): Baked {
     const a = this.plants(t);
-    const n = new Int32Array(KINDS);
-    for (let i = 0; i < a.length; i += STRIDE) n[a[i + 6]]++;
+    // Which mesh each plant goes in: its kind's, or the kit tree's slot standing in for it here.
+    const biome = this.world!.biome[this.faces![t]];
+    const slotOf = new Int32Array(a.length / STRIDE);
+    for (let i = 0, j = 0; i < a.length; i += STRIDE, j++) slotOf[j] = this.kitSlot(a[i + 6], biome, a[i], a[i + 1], a[i + 2]);
+    const n = new Int32Array(ALL);
+    for (let j = 0; j < slotOf.length; j++) n[slotOf[j]]++;
     const b: Baked = {
       n,
       mat: Array.from(n, (m) => new Float32Array(m * 16)),
       col: Array.from(n, (m) => new Float32Array(m * 3)),
       cut: Array.from(n, (m) => new Float32Array(m)),
     };
-    const fill = new Int32Array(KINDS);
+    const fill = new Int32Array(ALL);
     const { up, n: nn, q, spin, m, p, sc, color } = this.tmp;
     for (let i = 0; i < a.length; i += STRIDE) {
-      const k = a[i + 6], j = fill[k]++;
+      const k = slotOf[i / STRIDE], j = fill[k]++;
       const s = a[i + 3];
       nn.set(a[i], a[i + 1], a[i + 2]).normalize();
       q.setFromUnitVectors(up, nn);
@@ -375,11 +389,107 @@ export class LodFlora {
       m.compose(p, q, sc);
       m.toArray(b.mat[k], j * 16);
       color.setHex(a[i + 7]).multiplyScalar(a[i + 5]);
+      if (k >= KINDS) {
+        // The kit carries its own colour: the biome's only nudges it (a quarter of its hue), as in the hex.
+        const l = Math.max(1e-3, 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b), lift = TREE_LIFT[this.slotInfo[k - KINDS].base as keyof typeof TREE_LIFT] ?? 1;
+        color.setRGB((0.75 + 0.25 * color.r / l) * a[i + 5] * lift, (0.75 + 0.25 * color.g / l) * a[i + 5] * lift, (0.75 + 0.25 * color.b / l) * a[i + 5] * lift);
+      }
       color.toArray(b.col[k], j * 3);
       b.cut[k][j] = a[i + 8];
     }
     return b;
   }
+  // --- The kit's trees ---
+  private slots = new Map<string, number>();
+  private slotInfo: { name: string; base: string; seed: number }[] = [];
+  private slotGeo = new Map<number, THREE.BufferGeometry>();
+  private slotMats = new Map<string, THREE.Material>();
+  private asked = new Set<string>();
+  /** Tree files in flight, and whether arrived ones still wait to be baked in. */
+  private loadingTrees = 0;
+  private stale = false;
+  /** True once every tree file asked for has arrived and been baked in (render.ts whenReady: screenshots wait). */
+  idle() { return this.loadingTrees === 0 && (!this.group.visible || (!this.stale && !this.dirty)); }
+  private dress: (m: THREE.Material) => void = () => {};
+  /** The season's phase per hemisphere (0 spring, 0.25 summer, 0.5 autumn, 0.75 winter), for the twins. */
+  private phase = [0.25, 0.75];
+  /** The view's material hooks (cloud shade, fade, atmosphere), for the kit's materials. */
+  setDress(f: (m: THREE.Material) => void) { this.dress = f; }
+  /**
+   * The season (sky.ts uSeason and its cosine partner): sets the twins by hemisphere, autumn maple and golden larch in
+   * autumn, the flame tree out of flower in the dry half of the year. Plants are baked again only when that changes.
+   */
+  setSeason(sin: number, cos: number) {
+    const ph = (h: number) => { const a = Math.atan2(h * sin, h * cos) / (2 * Math.PI); return a - Math.floor(a); };
+    const next = [ph(1), ph(-1)];
+    const key = (p: number[]) => p.map((x) => `${x >= 0.5 && x < 0.75 ? 1 : 0}${x >= 0.5 ? 1 : 0}`).join();
+    const changed = key(next) !== key(this.phase);
+    this.phase = next;
+    if (changed) { this.forget(); this.dirty = true; }
+  }
+  /** The mesh for a plant: a kit tree's slot, if one stands in for its kind here and has arrived; else the kind. */
+  private kitSlot(kind: number, biome: number, x: number, y: number, z: number): number {
+    const r = (Math.sin(x * 12.9898 + y * 78.233 + z * 37.719) * 43758.5453) % 1;
+    const rr = r < 0 ? r + 1 : r;
+    const base = kitTreeFor(kind, biome, rr);
+    if (!base) return kind;
+    const p = this.phase[y >= 0 ? 0 : 1];
+    const twin = base in TWINS && (base === 'flametree' ? p >= 0.5 : p >= 0.5 && p < 0.75) ? TWINS[base as keyof typeof TWINS] : base;
+    const t = kitTreeReady(twin);
+    if (!t) {
+      if (!this.asked.has(twin)) {
+        this.asked.add(twin);
+        this.loadingTrees++;
+        void loadKitTree(twin).then(() => { this.forget(); this.dirty = true; this.stale = true; }, (e) => console.error('kit tree', twin, e))
+          .finally(() => { this.loadingTrees--; });
+      }
+      return kind;
+    }
+    const seed = t.seeds[Math.floor(((rr * 7.31) % 1) * t.seeds.length)].seed;
+    const key = `${twin}|${seed}`;
+    let s = this.slots.get(key);
+    if (s === undefined) {
+      if (this.slotInfo.length >= SLOTS) return kind;
+      s = this.slotInfo.length;
+      this.slots.set(key, s);
+      this.slotInfo.push({ name: twin, base, seed });
+    }
+    return KINDS + s;
+  }
+  /** A slot's impostor, one unit tall as Mundi's models are, lit from above (no dark backs). */
+  private slotGeometry(k: number): THREE.BufferGeometry {
+    let g = this.slotGeo.get(k);
+    if (g) return g;
+    const info = this.slotInfo[k - KINDS], t = kitTreeReady(info.name)!, H = t.seeds.find((s) => s.seed === info.seed)!.H;
+    g = t.geo.get(`${info.seed}_2`)!.clone();
+    g.scale(1 / H, 1 / H, 1 / H);
+    const pos = g.getAttribute('position'), nrm = new Float32Array(pos.count * 3);
+    for (let i = 0; i < pos.count; i++) {
+      const v = new THREE.Vector3(pos.getX(i) * 1.2, 0.8, pos.getZ(i) * 1.2).normalize();
+      nrm.set([v.x, v.y, v.z], i * 3);
+    }
+    g.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+    g.deleteAttribute('color');
+    this.slotGeo.set(k, g);
+    return g;
+  }
+  /** A tree's impostor material: the atlas cut out, the view's hooks, both sides lit alike. */
+  private slotMaterial(k: number): THREE.Material {
+    const name = this.slotInfo[k - KINDS].name;
+    let mat = this.slotMats.get(name);
+    if (mat) return mat;
+    const m = new THREE.MeshStandardMaterial({ map: kitTreeReady(name)!.imp, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.95, metalness: 0 });
+    this.dress(m);
+    const prev = m.onBeforeCompile;
+    m.onBeforeCompile = (sh, r) => {
+      prev.call(m, sh, r);
+      sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', THREE.ShaderChunk.normal_fragment_begin.replace('normal *= faceDirection;', ''));
+    };
+    m.needsUpdate = true;
+    this.slotMats.set(name, m);
+    return mat = m;
+  }
+
   private tmp = {
     up: new THREE.Vector3(0, 1, 0), n: new THREE.Vector3(), q: new THREE.Quaternion(), spin: new THREE.Quaternion(),
     m: new THREE.Matrix4(), p: new THREE.Vector3(), sc: new THREE.Vector3(), color: new THREE.Color(),

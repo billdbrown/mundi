@@ -20,6 +20,8 @@ export interface KitTreeData {
   geo: Map<string, THREE.BufferGeometry>;
   /** LOD1 and impostor materials, and their shadow (depth) materials. */
   mat: THREE.Material[]; depth: THREE.Material[];
+  /** The leaf and impostor textures (the planet view makes its own materials from them). */
+  leaf: THREE.Texture; imp: THREE.Texture;
 }
 
 /** How stiff the trees are in the wind (the grass runs 0.75-1.6, the shrubs 1.6-3.5). */
@@ -117,7 +119,7 @@ export function loadKitTree(name: string): Promise<KitTreeData> {
       const white = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1); white.needsUpdate = true;
       const L = (leaf ?? white) as THREE.Texture, I = (imp ?? white) as THREE.Texture;
       for (const t of [L, I]) { t.anisotropy = 4; t.needsUpdate = true; }
-      const data: KitTreeData = { name, seeds, geo, mat: [leafMaterial(L, H, dressMat), leafMaterial(I, H, dressMat)], depth: [depthMaterial(L, H), depthMaterial(I, H)] };
+      const data: KitTreeData = { name, seeds, geo, leaf: L, imp: I, mat: [leafMaterial(L, H, dressMat), leafMaterial(I, H, dressMat)], depth: [depthMaterial(L, H), depthMaterial(I, H)] };
       loaded.set(name, data);
       return data;
     });

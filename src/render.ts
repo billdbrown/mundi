@@ -448,7 +448,10 @@ export class PlanetView {
     return new Promise((res) => {
       // (and the whole planet's valleys, worked out a few seconds after the view, faded in)
       const valleys = () => !this.terrainShadow.valleysWanted || this.mapMode || shadowUniforms.uEroOn.value >= 1;
-      const check = () => (this.gateReady && this.lowReady && !this.pendingMap && valleys() ? res() : setTimeout(check, 50));
+      // (And the kit's trees near the camera fetched and baked in: lodflora.ts. Two frames first, so the view has
+      // asked for them.)
+      const f0 = this.frames;
+      const check = () => (this.gateReady && this.lowReady && !this.pendingMap && valleys() && this.frames >= f0 + 2 && this.flora.idle() ? res() : setTimeout(check, 50));
       check();
     });
   }
@@ -573,6 +576,8 @@ export class PlanetView {
     for (const m of this.clouds.children as THREE.Mesh[]) applyAerial(m.material as THREE.Material, true);
     applyCloudShadow(treeMaterial, this.cloudU, this.sunU, this.flora.fade);
     applyAerial(treeMaterial, true);
+    // The kit's trees (lodflora.ts): their impostor materials get the same hooks as they are made.
+    this.flora.setDress((m) => { applyCloudShadow(m, this.cloudU, this.sunU, this.flora.fade); applyAerial(m, true); });
     // Plants at 1/6 their first size: in proportion with the hills and dunes (chosen by comparison).
     this.flora.setScale(1 / 6);
 
@@ -1138,7 +1143,10 @@ export class PlanetView {
     if (next !== r.ratio) this.setResolution(next);
   }
 
+  /** Frames drawn (whenReady counts them). */
+  private frames = 0;
   private frame() {
+    this.frames++;
     this.adaptResolution();
     const dt = this.frozen === null ? this.clock.getDelta() : 0;
     this.time = this.frozen ?? this.time + dt;
@@ -1146,6 +1154,7 @@ export class PlanetView {
     const season = Math.sin((2 * Math.PI * (this.day - EQUINOX_DAY)) / YEAR_DAYS);
     this.cloudU.uSeason.value = season;
     this.cloudU.uSeasonCos.value = Math.cos((2 * Math.PI * (this.day - EQUINOX_DAY)) / YEAR_DAYS);
+    this.flora.setSeason(season, this.cloudU.uSeasonCos.value);
     this.cloudU.uSnow.value = this.opts.mode === 'biome' ? 1 : 0;
     if (this.opts.light === 'cycle' && !this.mapMode) {
       // The sun goes round once a day, and swings north and south with the season (the tilt).
