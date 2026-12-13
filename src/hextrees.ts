@@ -28,6 +28,8 @@ export interface KitTreeData {
   leaf: THREE.Texture; bark: THREE.Texture;
   /** Hex materials: the model (LOD1 and mid) and its shadow caster; each seed's impostor; the shadow proxy's (unseen). */
   mat: THREE.Material; depth: THREE.Material; oct: Map<number, THREE.Material>; unseen: THREE.Material;
+  /** Leafless (TWIN_FILES `bare`): no cards, and the mid LOD stands in for the impostor. */
+  bare: boolean;
 }
 
 /** How stiff the trees are in the wind (the grass runs 0.75-1.6, the shrubs 1.6-3.5). */
@@ -110,7 +112,7 @@ const webp = async (file: string, srgb = true) => {
 export function loadKitTree(name: string): Promise<KitTreeData> {
   let p = loading.get(name);
   if (!p) {
-    const base = TWIN_FILES[name] === 'textures' ? name.replace(/_(autumn|gold)$/, '') : name;
+    const kind = TWIN_FILES[name], base = kind === 'textures' || kind === 'bare' ? name.replace(/_(autumn|gold|spring|bare)$/, '') : name;
     p = Promise.all([new GLTFLoader().loadAsync(`/assets/hex/trees/${base}.glb`), webp(`${base}_bark.webp`).catch(() => null)]).then(async ([gltf, barkTex]) => {
       const geo = new Map<string, THREE.BufferGeometry>(), seeds: Seed[] = [];
       let leaf: THREE.Texture | null = null;
@@ -124,7 +126,10 @@ export function loadKitTree(name: string): Promise<KitTreeData> {
         if (e.lod === 3) seeds.push({ seed: e.seed, H: e.H, R: e.R, C: new THREE.Vector3(...e.C), OR: e.OR, N: e.N, oct: m.map!, octN: m.normalMap! });
       });
       seeds.sort((a, b) => a.seed - b.seed);
-      if (base !== name) {
+      if (kind === 'bare') {
+        // Leafless: a clear leaf texture cuts every card away (and from the shadow), leaving the wood.
+        leaf = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1); leaf.needsUpdate = true;
+      } else if (base !== name) {
         // A texture twin: the base tree's shapes in the season's colours (its leaves and its impostors' colour).
         leaf = await webp(`${name}_leaf.webp`);
         await Promise.all(seeds.map(async (s) => { s.oct = await webp(`${name}_${s.seed}_oct.webp`); }));
@@ -143,7 +148,7 @@ export function loadKitTree(name: string): Promise<KitTreeData> {
       }
       const data: KitTreeData = { name, seeds, geo, leaf: L, bark: Bk, mat: leafMaterial(L, Bk, H, dressMat), depth: depthMaterial(L, H), oct,
         // (Unseen, but with the leaves' map and cut-out: three copies those into the shadow caster from the mesh's own.)
-        unseen: new THREE.MeshBasicMaterial({ map: L, alphaTest: 0.5, side: THREE.DoubleSide, colorWrite: false, depthWrite: false }) };
+        unseen: new THREE.MeshBasicMaterial({ map: L, alphaTest: 0.5, side: THREE.DoubleSide, colorWrite: false, depthWrite: false }), bare: kind === 'bare' };
       loaded.set(name, data);
       return data;
     });
@@ -160,7 +165,7 @@ export const kitTreeReady = (name: string) => loaded.get(name) ?? null;
  */
 export class KitTrees {
   readonly group = new THREE.Group();
-  private sets: { m: THREE.InstancedMesh[]; mtx: Float32Array; col: Float32Array; pos: Float32Array }[] = [];
+  private sets: { m: THREE.InstancedMesh[]; mtx: Float32Array; col: Float32Array; pos: Float32Array; bare: boolean }[] = [];
   private last = new THREE.Vector3(Infinity, 0, 0);
   private readonly near: number;
   private readonly mid: number;
@@ -185,7 +190,7 @@ export class KitTrees {
         return m;
       };
       // LOD1 (no shadow of its own), the mid LOD, the impostor, and the mid LOD's shadow under the LOD1 trees.
-      this.sets.push({ m: [make(1, t.mat, false), make(2, t.mat, true), make(3, t.oct.get(+seed)!, false), make(2, t.unseen, true)], mtx, col, pos });
+      this.sets.push({ m: [make(1, t.mat, false), make(2, t.mat, true), make(3, t.oct.get(+seed)!, false), make(2, t.unseen, true)], mtx, col, pos, bare: t.bare });
     }
   }
 
@@ -200,7 +205,7 @@ export class KitTrees {
       const put = (b: number, k: number) => { A[b].set(s.mtx.subarray(k * 16, k * 16 + 16), c[b] * 16); C[b].set(s.col.subarray(k * 3, k * 3 + 3), c[b] * 3); c[b]++; };
       for (let k = 0; k < s.pos.length / 3; k++) {
         const dx = s.pos[k * 3] - cam.x, dy = s.pos[k * 3 + 1] - cam.y, dz = s.pos[k * 3 + 2] - cam.z, d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 < n2) { put(0, k); put(3, k); } else if (d2 < m2) put(1, k); else put(2, k);
+        if (d2 < n2) { put(0, k); put(3, k); } else if (d2 < m2 || s.bare) put(1, k); else put(2, k);
       }
       s.m.forEach((m, b) => { m.count = c[b]; m.instanceMatrix.needsUpdate = true; m.instanceColor!.needsUpdate = true; });
     }

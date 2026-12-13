@@ -1293,7 +1293,9 @@ function buildPlants(m: LocalMap, inFrame: (x: number, y: number) => boolean): T
       if (rk) { placeRock(i); continue; }
       rockMissing = true;
     }
-    const kt = kitTreeFor(k, biomeAt(x, y), ((i * 2246822519) >>> 0) / 4294967296);
+    let kt: string | null = kitTreeFor(k, biomeAt(x, y), ((i * 2246822519) >>> 0) / 4294967296);
+    // (On snow the birch stands bare: its leafless fake, white wood with the cards hidden.)
+    if (kt === 'birch' && layerAt(x, y, L_SNOW) > 0.35) kt = 'birch_bare';
     if (kt) {
       const t = kitTreeReady(kt);
       if (t) {
@@ -1306,7 +1308,7 @@ function buildPlants(m: LocalMap, inFrame: (x: number, y: number) => boolean): T
         const d = byTree.get(key)!;
         for (let e = 0; e < 16; e++) d.mtx.push(mtx.elements[e]);
         // The kit carries its own colour; the biome's only nudges it (a quarter of its hue), each tree its own shade.
-        const l = Math.max(1e-3, 0.2126 * pc.r + 0.7152 * pc.g + 0.0722 * pc.b), vb = (0.88 + 0.24 * (((i * 1597334677) >>> 0) / 4294967296)) * (TREE_LIFT[kt] ?? 1);
+        const l = Math.max(1e-3, 0.2126 * pc.r + 0.7152 * pc.g + 0.0722 * pc.b), vb = (0.88 + 0.24 * (((i * 1597334677) >>> 0) / 4294967296)) * (TREE_LIFT[kt as keyof typeof TREE_LIFT] ?? 1);
         d.col.push((0.75 + 0.25 * pc.r / l) * vb, (0.75 + 0.25 * pc.g / l) * vb, (0.75 + 0.25 * pc.b / l) * vb);
         continue;
       }

@@ -21,7 +21,7 @@ import { FAMILIES, FIRST, VARIANTS, LEAFY_FAMILIES, sp } from './species.ts';
 import { groveField, groveFreq, forestMask, openMask, REF_SPACING } from './groves.ts';
 import { makeRng } from './rng.ts';
 import { makeSimplex, type Noise3 } from './noise.ts';
-import { kitTreeFor, TREE_LIFT, TWINS } from './treekit.ts';
+import { kitTreeFor, TREE_LIFT, TWINS, SPRING_TWINS } from './treekit.ts';
 import { loadKitTree, kitTreeReady } from './hextrees.ts';
 import { octImpostor } from './octimpostor.ts';
 
@@ -425,7 +425,7 @@ export class LodFlora {
   setSeason(sin: number, cos: number) {
     const ph = (h: number) => { const a = Math.atan2(h * sin, h * cos) / (2 * Math.PI); return a - Math.floor(a); };
     const next = [ph(1), ph(-1)];
-    const key = (p: number[]) => p.map((x) => `${x >= 0.5 && x < 0.75 ? 1 : 0}${x >= 0.5 ? 1 : 0}`).join();
+    const key = (p: number[]) => p.map((x) => `${x >= 0.5 && x < 0.75 ? 1 : 0}${x >= 0.5 ? 1 : 0}${x < 0.25 ? 1 : 0}`).join();
     const changed = key(next) !== key(this.phase);
     this.phase = next;
     if (changed) { this.forget(); this.dirty = true; }
@@ -437,7 +437,7 @@ export class LodFlora {
     const base = kitTreeFor(kind, biome, rr);
     if (!base) return kind;
     const p = this.phase[y >= 0 ? 0 : 1];
-    const twin = base in TWINS && (base === 'flametree' ? p >= 0.5 : p >= 0.5 && p < 0.75) ? TWINS[base as keyof typeof TWINS] : base;
+    const twin = base in TWINS && (base === 'flametree' ? p >= 0.5 : SPRING_TWINS.has(base) ? p < 0.25 : p >= 0.5 && p < 0.75) ? TWINS[base as keyof typeof TWINS] : base;
     const t = kitTreeReady(twin);
     if (!t) {
       if (!this.asked.has(twin)) {
