@@ -34,6 +34,7 @@ import { patchLift, type ValleyField, type ReliefInput } from './relief.ts';
 import type { History } from './civ.ts';
 import { layoutTowns, HOUSE_STRIDE } from './hextown.ts';
 import { BIOME_GRASS } from './grasskit.ts';
+import { rockColour, BIOME_ROCK } from './rockkit.ts';
 export { HOUSE_STRIDE };
 
 export type RiverMode = 'scaled' | 'flow';
@@ -421,9 +422,33 @@ function placePlants(P: PlantInput): Float32Array {
     return j * res + i;
   };
   const put = (x: number, y: number, z: number, kind: number, metres: number, colour: number, r: number) => {
+    // Rocks (rockkit.ts): their stone and weathering, from the ground and the biome where they lie, in the colour
+    // slot; and round most a gathering of smaller ones.
+    if (kind === ROCK_KIND) { putRock(x, y, z, metres, r, true); return; }
     const shade = 0.85 + 0.3 * r;
     const rr = Math.min(255, ((colour >> 16) & 255) * shade), gg = Math.min(255, ((colour >> 8) & 255) * shade), bb = Math.min(255, (colour & 255) * shade);
     treeOut.push(x, y, z, metres, kind, (Math.round(rr) << 16) | (Math.round(gg) << 8) | Math.round(bb));
+  };
+  const putRock = (x: number, y: number, z: number, metres: number, r: number, lead: boolean) => {
+    const v = at(x, y), L0 = v * LAYERS, biome = w.biome[cellList[owner[v]]];
+    const wet = Math.max(layers[L0 + L_LUSH], layers[L0 + L_FOREST]);
+    treeOut.push(x, y, z, metres, ROCK_KIND, rockColour(biome, layers[L0 + L_SNOW], wet, moistV[v], tempV[v], r));
+    if (!lead || layers[L0 + L_DEPTH] > 0) return;
+    // A gathering: smaller stones within a few sizes of it, smaller outward. Its own random (by position), so the
+    // rest of the planting is as it was.
+    let hs = (Math.floor(x * 73.1) * 73856093) ^ (Math.floor(y * 91.7) * 19349663);
+    const hr = () => { hs = (hs + 0x6d2b79f5) | 0; let t = Math.imul(hs ^ (hs >>> 15), 1 | hs); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+    const talus = layers[L0 + L_TALUS], scree = layers[L0 + L_SCREE];
+    const cold = layers[L0 + L_SNOW] > 0.35 || biome === B.TUNDRA || biome === B.ALPINE_MEADOW || biome === B.POLAR_DESERT || biome === B.COLD_DESERT;
+    const chance = talus > 0.05 ? 1 : scree > 0.2 ? 0.7 : cold ? 0.8 : biome === B.MOUNTAIN || biome === B.PEAK ? 0.35
+      : biome === B.DESERT || biome === B.DESERT_SCRUB || biome === B.CANYONS || biome === B.BADLANDS ? 0.4 : (BIOME_ROCK[biome]?.moss ?? 0) > 0.5 ? 0.8 : 0.3;
+    if (hr() > chance) return;
+    const n = Math.floor((talus > 0.05 ? 3 + 4 * talus : 1) + hr() * 3);
+    for (let k = 0; k < n; k++) {
+      const a = hr() * Math.PI * 2, d = metres * (0.8 + 2.2 * Math.sqrt(hr())), px = x + Math.cos(a) * d, py = y + Math.sin(a) * d;
+      if (Math.abs(px) > half || Math.abs(py) > half || layers[at(px, py) * LAYERS + L_DEPTH] > 0) continue;
+      putRock(px, py, sampleH(px, py), metres * (0.2 + 0.4 * hr()) * (1 - 0.4 * d / (metres * 3)), hr(), false);
+    }
   };
   /** Several of a kind round (x, y): a patch of flowers, a stand of reeds. One alone is lost. */
   const clump = (x: number, y: number, kind: number, n: number, radius: number, metres: number, colour: number) => {
@@ -479,6 +504,18 @@ function placePlants(P: PlantInput): Float32Array {
       if (rock > 0.3 && r7 < 0.05 * rock) { put(x, y, z, ROCK_KIND, (1.6 + 3.5 * r3 * r3), 0x74716c, r4); continue; }
       // Talus: boulders fallen from the cliff above (step 4).
       const talus = layers[L0 + L_TALUS];
+      // ...lying among a spread of smaller fallen stones, so a talus slope reads as a field of rock. (Its own random,
+      // by position, so the rest of the planting is as it was.)
+      if (talus > 0.1) {
+        let hs = (Math.floor(x * 37.3) * 83492791) ^ (Math.floor(y * 53.9) * 2654435761);
+        const hr = () => { hs = (hs + 0x6d2b79f5) | 0; let t = Math.imul(hs ^ (hs >>> 15), 1 | hs); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+        for (let k = 0, n = Math.floor(5 * talus + hr()); k < n; k++) {
+          const px = x + (hr() - 0.5) * TS, py = y + (hr() - 0.5) * TS;
+          if (Math.abs(px) > half || Math.abs(py) > half || layers[at(px, py) * LAYERS + L_DEPTH] > 0) continue;
+          const s = hr();
+          putRock(px, py, sampleH(px, py), 0.35 + 1.1 * s * s, hr(), false);
+        }
+      }
       if (talus > 0.05 && r6 < 0.16 * talus) { put(x, y, z, ROCK_KIND, (0.9 + 3.2 * r3 * r3), 0x74716c, r4); continue; }
       if (grow[v] <= 0) continue;
       const tl = treeLine[v];                     // 1 below the tree line, 0 above it

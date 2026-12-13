@@ -20,11 +20,14 @@ import { Grass, grassField, grassGround, loadGrassKit, type GrassKit } from './h
 import { Brush, brushField, loadBrushKit, type BrushKit } from './hexbrush.ts';
 import { KitTrees, kitTreeReady, loadKitTree, setTreeDress } from './hextrees.ts';
 import { kitTreeFor, TREE_LIFT } from './treekit.ts';
+import { KitRocks, loadRockKit, rockKitReady, setRockDress, type RockInstance } from './hexrocks.ts';
+import { rockUnpack, BIOME_ROCK, DEFAULT_ROCK, TALUS_KINDS, SCREE_KINDS, LEDGE_KINDS, ROCK_KINDS, STONE_MEAN } from './rockkit.ts';
+import { FLORA_RICH, ROCK as ROCK_KIND } from './flora.ts';
 import { GRASS_STRIDE } from './hexlocal.ts';
 import { waterMaterial, waterUniforms, shoreUniforms, SHORE_GLSL } from './hexwater.ts';
 import { DEFAULT_PARAMS, type WorldParams } from './world.ts';
 import { parseSeed } from './seedname.ts';
-import { LOCAL_DEFAULTS, localHeights, LAYERS, L_DEPTH, L_FOREST, L_SNOW, L_LUSH, L_FIELD, L_HEDGE, L_PATH, HOUSE_STRIDE, type LocalMap, type LocalOptions, H_LOG, H_LILYPAD, isFlower, H_FERN, H_STUMP, isHexKind } from './hexlocal.ts';
+import { LOCAL_DEFAULTS, localHeights, LAYERS, L_DEPTH, L_FOREST, L_SNOW, L_LUSH, L_FIELD, L_HEDGE, L_PATH, L_ROCK, L_TALUS, L_SCREE, HOUSE_STRIDE, type LocalMap, type LocalOptions, H_LOG, H_LILYPAD, isFlower, H_FERN, H_STUMP, isHexKind } from './hexlocal.ts';
 import { STYLE, paintGround, groundGrain, STYLE_GRADE, TILT_SHIFT, type HexStyle } from './hexstyle.ts';
 import { daylight, hourForElevation, type RGB } from './daylight.ts';
 import type { HexJob, ValleyJob } from './hexworker.ts';
@@ -119,6 +122,9 @@ let brushKit: BrushKit | null = null;
 const brushKitReady = loadBrushKit().then((k) => { brushKit = k; }, (e) => { console.error('brush kit', e); });
 let packPlants: PackPlants | null = null;
 let kitTrees: KitTrees | null = null;
+let kitRocks: KitRocks | null = null;
+/** The kit's rocks: LOD0 within ROCK_NEAR (map metres), LOD1 to ROCK_MID, the low mesh beyond (the kit's distances). */
+const ROCK_NEAR = 70, ROCK_MID = 180;
 /** The kit's trees: LOD1 within KIT_NEAR of the camera (map metres), the mid LOD to KIT_MID, impostors beyond. */
 const KIT_NEAR = 70, KIT_MID = 200;
 /** The full models within this far of the camera, map metres; simplified ones beyond. */
@@ -275,6 +281,7 @@ applyAerial(packMaterial, true); applyAerial(packStill, true);
 csmMaterial(treeMaterial); csmMaterial(packMaterial); csmMaterial(packStill);
 // The kit's trees (hextrees.ts): their materials are made as each tree arrives, and dressed the same way.
 setTreeDress((m) => { applyAerial(m, true); csmMaterial(m); });
+setRockDress((m) => { applyAerial(m, true); csmMaterial(m); });
 const planetCam = new THREE.PerspectiveCamera(50, 1, 1e-6, 1);
 /** Map metres to planet radii, for the current map (identity until a map is in). */
 const toPlanet = new THREE.Matrix4(), toPlanetRot = new THREE.Quaternion();
@@ -1163,6 +1170,9 @@ function buildPlants(m: LocalMap, inFrame: (x: number, y: number) => boolean): T
   group.name = 'plantgroup';
   packPlants?.dispose(); packPlants = null;
   kitTrees?.dispose(); kitTrees = null;
+  kitRocks?.dispose(); kitRocks = null;
+  const byRock = new Map<string, RockInstance[]>();
+  let rockMissing = false;
   const usePack = !!pack;
   // The kit's trees (treekit.ts, hextrees.ts), by kind and the biome where each stands; those not fetched yet keep
   // their old models until they arrive, and the plants are drawn again.
@@ -1214,6 +1224,57 @@ function buildPlants(m: LocalMap, inFrame: (x: number, y: number) => boolean): T
     const vb = 0.86 + 0.28 * (((i * 1597334677) >>> 0) / 4294967296), vh = (((i * 3812015801) >>> 0) / 4294967296 - 0.5) * 0.12;
     pc.setRGB(pc.r * vb * (1 + vh), pc.g * vb, pc.b * vb * (1 - vh));
   };
+  /**
+   * One rock from the kit: its kind by the ground (talus, a cliff face, scree, else the biome's mix), tilted toward the
+   * slope (slabs and scree most), sunk so its tilted base lies under the lowest ground in its footprint and a little
+   * more; on a cliff face, a slab set into the rock as a ledge.
+   */
+  const rq = new THREE.Quaternion(), ryaw = new THREE.Quaternion(), rup = new THREE.Vector3(), rsc = new THREE.Vector3(), rps = new THREE.Vector3(), rm = new THREE.Matrix4();
+  const rh = (i: number, s: number) => (((i * 2654435761) ^ (s * 2246822519)) >>> 0) / 4294967296;
+  const lin = (c: number) => { const v = c / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+  const placeRock = (i: number) => {
+    const K = rockKitReady()!, x = T[i * STRIDE], y = T[i * STRIDE + 1], sz = T[i * STRIDE + 3];
+    const talus = layerAt(x, y, L_TALUS), cliff = layerAt(x, y, L_ROCK) > 0.5, scree = layerAt(x, y, L_SCREE), biome = biomeAt(x, y);
+    const B0 = BIOME_ROCK[biome] ?? DEFAULT_ROCK;
+    const W = talus > 0.05 ? TALUS_KINDS : cliff ? LEDGE_KINDS : scree > 0.2 ? SCREE_KINDS : B0.kinds;
+    const tot = W[0] + W[1] + W[2] + W[3];
+    let r = rh(i, 1) * tot, ki = 0;
+    while (ki < 3 && r >= W[ki]) { r -= W[ki]; ki++; }
+    const kind = ROCK_KINDS[ki], seeds = K.seeds.get(kind);
+    if (!seeds?.length) return;
+    const sd = seeds[Math.floor(rh(i, 2) * seeds.length)];
+    // (The pack's rocks were `sz` tall and about 1.7 sz wide; a kit rock 1.5 sz across keeps the ground's rockiness.)
+    const scale = 1.5 * sz * (B0.size ?? 1) * (talus > 0.05 ? 1 + 0.5 * talus : 1) / (2 * sd.R);
+    const sx = scale * (0.92 + 0.16 * rh(i, 3)), sy = scale * (0.82 + 0.3 * rh(i, 4)), sz2 = scale * (0.92 + 0.16 * rh(i, 5));
+    // The ground's slope here, and how far the rock follows it.
+    const e = Math.max(1, sd.R * scale * 0.6);
+    const gx = (groundAtMap(m, x + e, y) - groundAtMap(m, x - e, y)) / (2 * e), gy = (groundAtMap(m, x, y + e) - groundAtMap(m, x, y - e)) / (2 * e);
+    const follow = cliff ? 0.5 : ({ boulder: 0.45, slab: 0.8, outcrop: 0.3, scree: 0.92 } as Record<string, number>)[kind];
+    rup.set(-gx * follow + (rh(i, 6) - 0.5) * 0.08, 1, gy * follow + (rh(i, 7) - 0.5) * 0.08).normalize();
+    ryaw.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rh(i, 8) * Math.PI * 2);
+    rq.setFromUnitVectors(new THREE.Vector3(0, 1, 0), rup).multiply(ryaw);
+    // Sunk: as far as the tilted base would show over the lowest ground in its footprint, beyond the model's own
+    // sink (each kit rock already goes a third of its height into the ground), then a few per cent more.
+    const rr = sd.R * scale * 0.85, gc = groundAtMap(m, x, y);
+    let yc = Infinity;
+    for (let a = 0; a < 9; a++) {
+      const ang = a * Math.PI / 4, dx = a === 8 ? 0 : Math.cos(ang) * rr, dy = a === 8 ? 0 : Math.sin(ang) * rr;
+      const plane = -(rup.x * dx + rup.z * -dy) / rup.y;
+      yc = Math.min(yc, groundAtMap(m, x + dx, y + dy) - plane);
+    }
+    yc = Math.max(yc, gc - sd.sink * sy * 0.75) - (0.02 + 0.06 * rh(i, 9)) * sd.H * sy;
+    rps.set(x, yc, -y);
+    // A ledge goes into the face along the face's normal (mostly sideways on a cliff), not down.
+    if (cliff) { const n = new THREE.Vector3(-gx, 1, gy).normalize(); rps.addScaledVector(n, -(0.2 + 0.15 * rh(i, 10)) * sd.R * scale); }
+    rm.compose(rps, rq, rsc.set(sx, sy, sz2));
+    // Stone and weathering from the generator; the biome's rock colour as a light tint on the stone's own.
+    const u = rockUnpack(T[i * STRIDE + 5]) ?? { stone: 0, wx: [0, 0, 0, 0] as [number, number, number, number] };
+    const mixCol = (FLORA_RICH[biome] ?? []).find((f) => f[0] === ROCK_KIND)?.[1] ?? STONE_MEAN[u.stone];
+    const mean = STONE_MEAN[u.stone], tint = [16, 8, 0].map((sh) => Math.min(1.12, Math.max(0.88, 1 + 0.2 * (lin((mixCol >> sh) & 255) / Math.max(1e-3, lin((mean >> sh) & 255)) - 1))));
+    const key = `${kind}_${sd.seed}`;
+    if (!byRock.has(key)) byRock.set(key, []);
+    byRock.get(key)!.push({ mtx: rm.toArray(), stone: [...tint, u.stone], wx: u.wx, rnd: rh(i, 11) });
+  };
   for (let i = 0; i < count; i++) {
     const x = T[i * STRIDE], y = T[i * STRIDE + 1];
     if (!inFrame(x, y)) continue;
@@ -1222,6 +1283,12 @@ function buildPlants(m: LocalMap, inFrame: (x: number, y: number) => boolean): T
     // The planet's blob shrubs: the brush kit draws the hex's shrubs (hexbrush.ts), except on snow,
     // where the pack's snowy bush stands in (the kit has no snow twin).
     if ((k === SCRUB || (k >= FIRST && FAMILIES[Math.floor((k - FIRST) / VARIANTS)] === 'roundShrub')) && layerAt(x, y, L_SNOW) <= 0.35) continue;
+    // Rocks: the kit's (hexrocks.ts), once it has arrived.
+    if (k === ROCK_KIND) {
+      const rk = rockKitReady();
+      if (rk) { placeRock(i); continue; }
+      rockMissing = true;
+    }
     const kt = kitTreeFor(k, biomeAt(x, y), ((i * 2246822519) >>> 0) / 4294967296);
     if (kt) {
       const t = kitTreeReady(kt);
@@ -1308,6 +1375,8 @@ function buildPlants(m: LocalMap, inFrame: (x: number, y: number) => boolean): T
   }
   if (byTree.size) { kitTrees = new KitTrees(byTree, KIT_NEAR, KIT_MID); group.add(kitTrees.group); }
   if (missing.size) void Promise.all([...missing].map(loadKitTree)).then(() => { if (map === m) redrawPlants(); }, (e) => console.error('kit trees', e));
+  if (byRock.size) { kitRocks = new KitRocks(byRock, ROCK_NEAR, ROCK_MID); group.add(kitRocks.group); }
+  if (rockMissing) void loadRockKit().then(() => { if (map === m) redrawPlants(); }, (e) => console.error('rock kit', e));
   return group;
 }
 
@@ -2387,6 +2456,7 @@ const loop = () => {
   timer.update();
   packPlants?.update(camera.position);   // the plants are in map coordinates, as the orbit camera
   kitTrees?.update(camera.position);
+  kitRocks?.update(camera.position);
   const dt = Math.min(0.1, timer.getDelta());
   frames++; fpsT += dt;
   waterUniforms.uWTime.value += dt;

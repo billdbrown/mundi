@@ -17,6 +17,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { LAYERS, L_DEPTH, L_FIELD, L_FIELDKIND, L_PATH, L_LUSH, L_HEDGE, L_ALPINE, type LocalMap } from './hexlocal.ts';
 import { SWAY_GLSL, GUST_GLSL, gustUniforms, wind } from './hexwind.ts';
 import { BIOME_GRASS, KIT_MEAN, type GrassKind } from './grasskit.ts';
+import { ROCK } from './flora.ts';
 
 /** Per tile: where grass grows and how, as textures over the map square. */
 export interface GrassField {
@@ -70,6 +71,14 @@ export function grassField(m: LocalMap, paint: Float32Array, grain: Float32Array
     biomeOf.push([Math.sqrt(r), Math.sqrt(gg), Math.sqrt(bb), g?.height ?? 1, g?.floor ?? 0.7, g?.dry ?? 1]);
   }
   const G = m.grass;
+  // Rocks (hexrocks.ts): no grass under them, as a share of each sample the footprints cover (0.7 of a rock's radius).
+  const rockCov = new Float32Array(N), cs = m.size / (R - 1);
+  for (let t = 0; t < m.trees.length; t += 6) {
+    if (m.trees[t + 4] !== ROCK) continue;
+    const i = Math.round((m.trees[t] + m.size / 2) / cs), j = Math.round((m.trees[t + 1] + m.size / 2) / cs);
+    if (i < 0 || j < 0 || i >= R || j >= R) continue;
+    rockCov[j * R + i] += Math.PI * (0.35 * m.trees[t + 3]) ** 2 / (cs * cs);
+  }
   for (let v = 0; v < N; v++) {
     const L = v * LAYERS, ly = (k: number) => m.layers[L + k];
     const i = v % R, j = (v / R) | 0;
@@ -80,7 +89,7 @@ export function grassField(m: LocalMap, paint: Float32Array, grain: Float32Array
     const field = ly(L_FIELD);
     // (Only on the tile: outside it is the blurred backdrop of the neighbours.)
     const on = inFrame(-m.size / 2 + i * m.size / (R - 1), -m.size / 2 + j * m.size / (R - 1));
-    let dens = wet || !on ? 0 : Math.max(0, 1 - bare * 1.35) * (1 - 0.75 * sh);
+    let dens = wet || !on ? 0 : Math.max(0, 1 - bare * 1.35) * (1 - 0.75 * sh) * (1 - Math.min(0.9, rockCov[v]));
     // Sparse and short where it is cold up high; tall and lush in wet meadows; crops tall and even.
     let tall = 0.32 + 0.4 * ly(L_LUSH) - 0.15 * ly(L_ALPINE) + 0.25 * ly(L_HEDGE);
     const inField = field > 0.5 && on;
