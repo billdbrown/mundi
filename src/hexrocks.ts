@@ -27,7 +27,7 @@ export const rockKitReady = () => kit;
 
 /** The rock material (the kit's field/rock_shader.js), in map space: Mundi's hex sits on the planet in Golden Earth. */
 const STONE_GLSL = /* glsl */`
-  const vec3 ST_GRANITE = vec3(0.315, 0.305, 0.285), ST_BASALT = vec3(0.105, 0.100, 0.094), ST_SAND = vec3(0.47, 0.265, 0.155);
+  const vec3 ST_GRANITE = vec3(0.315, 0.305, 0.285), ST_BASALT = vec3(0.135, 0.137, 0.142), ST_SAND = vec3(0.47, 0.265, 0.155);
   const vec3 MOSS_A = vec3(0.07, 0.11, 0.03), MOSS_B = vec3(0.15, 0.20, 0.055);
   const vec3 LICHEN_A = vec3(0.50, 0.51, 0.44), LICHEN_B = vec3(0.55, 0.36, 0.10), LICHEN_C = vec3(0.30, 0.34, 0.20);
   const vec3 SNOW = vec3(0.86, 0.89, 0.94), VARNISH = vec3(0.11, 0.065, 0.04);
@@ -110,8 +110,10 @@ function rockMaterial(tNrm: THREE.Texture, tAO: THREE.Texture, tDetail: THREE.Te
         float varn = vWx.z * (1.0 - smoothstep(0.35, 0.85, up)) * smoothstep(0.35, 0.75, streak + 0.25 * n1) * smoothstep(0.05, 0.5, above);
         alb = mix(alb, VARNISH * (0.8 + 0.4 * n2), varn * 0.75);
         // Lichen flecks: pale grey-green and rust, on tops and the weather side.
-        float lf = smoothstep(0.66, 0.72, n2 + 0.25 * n1 + 0.15 * up) * vWx.w;
-        vec3 lc = mix(LICHEN_A, mix(LICHEN_C, LICHEN_B, step(0.6, rvn(vRM.xz * 2.1))), step(0.45, rvn(vRM.xz * 0.9 + 3.0)));
+        // (Fine flecks a few centimetres across, thicker in patches; not blotches.)
+        float fl = 0.6 * rvn3(vRM * 13.0 + 5.0) + 0.4 * rvn3(vRM * 31.0 + 9.0);
+        float lf = smoothstep(0.6, 0.66, fl + 0.18 * (n1 - 0.5) + 0.1 * up) * vWx.w;
+        vec3 lc = mix(LICHEN_A, mix(LICHEN_C, LICHEN_B, step(0.6, rvn(vRM.xz * 7.1))), step(0.45, rvn(vRM.xz * 3.3 + 3.0)));
         alb = mix(alb, lc, lf * 0.85);
         // Moss on wet ground: tops, north faces and creases first, thickest near the ground.
         float mm = vWx.x * smoothstep(0.25, 0.75, 0.55 * up + 0.45 * north + 0.6 * (1.0 - ao) + 0.5 * (n1 - 0.5) + 0.35 * (1.0 - smoothstep(0.0, 1.2, above)));
@@ -174,7 +176,7 @@ export function loadRockKit(): Promise<RockKitData> {
 }
 
 /** One rock's instance: matrix (16), stone (tint rgb, type), weathering (moss, snow, dry, lichen), random. */
-export interface RockInstance { mtx: number[]; stone: number[]; wx: number[]; rnd: number }
+export interface RockInstance { mtx: number[]; stone: number[]; wx: number[]; rnd: number; cast: boolean }
 
 /**
  * The kit's rocks for one hex: per kind and seed, LOD0 within `near` metres, LOD1 to `mid`, the low mesh beyond, and
@@ -182,7 +184,7 @@ export interface RockInstance { mtx: number[]; stone: number[]; wx: number[]; rn
  */
 export class KitRocks {
   readonly group = new THREE.Group();
-  private sets: { m: THREE.InstancedMesh[]; at: THREE.InstancedBufferAttribute[][]; mtx: Float32Array; stone: Float32Array; wx: Float32Array; rnd: Float32Array; pos: Float32Array }[] = [];
+  private sets: { m: THREE.InstancedMesh[]; at: THREE.InstancedBufferAttribute[][]; mtx: Float32Array; stone: Float32Array; wx: Float32Array; rnd: Float32Array; pos: Float32Array; cast: Uint8Array }[] = [];
   private last = new THREE.Vector3(Infinity, 0, 0);
   private readonly near: number;
   private readonly mid: number;
@@ -192,11 +194,12 @@ export class KitRocks {
     const K = kit!;
     for (const [key, list] of byModel) {
       const n = list.length;
-      const mtx = new Float32Array(n * 16), stone = new Float32Array(n * 4), wx = new Float32Array(n * 4), rnd = new Float32Array(n * 2), pos = new Float32Array(n * 3);
-      list.forEach((r, k) => { mtx.set(r.mtx, k * 16); stone.set(r.stone, k * 4); wx.set(r.wx, k * 4); rnd[k * 2] = r.rnd; pos.set([r.mtx[12], r.mtx[13], r.mtx[14]], k * 3); });
+      const mtx = new Float32Array(n * 16), stone = new Float32Array(n * 4), wx = new Float32Array(n * 4), rnd = new Float32Array(n * 2), pos = new Float32Array(n * 3), cast = new Uint8Array(n);
+      list.forEach((r, k) => { mtx.set(r.mtx, k * 16); stone.set(r.stone, k * 4); wx.set(r.wx, k * 4); rnd[k * 2] = r.rnd; pos.set([r.mtx[12], r.mtx[13], r.mtx[14]], k * 3); cast[k] = r.cast ? 1 : 0; });
       const ms: THREE.InstancedMesh[] = [], ats: THREE.InstancedBufferAttribute[][] = [];
-      // LOD0 (no shadow of its own), LOD1, the low mesh, and LOD1's shadow under the LOD0 rocks.
-      for (const [lod, cast, seen] of [[0, false, true], [1, true, true], [2, false, true], [1, true, false]] as const) {
+      // LOD0 (no shadow of its own), LOD1, the low mesh, LOD1's shadow under the LOD0 rocks, and LOD1 for stones too
+      // small to be worth a shadow.
+      for (const [lod, cast, seen] of [[0, false, true], [1, true, true], [2, false, true], [1, true, false], [1, false, true]] as const) {
         const src = K.geo.get(`${key}_${lod}`)!, g = new THREE.BufferGeometry();
         for (const a of ['position', 'normal', 'rUv'] as const) g.setAttribute(a, src.getAttribute(a));
         g.setIndex(src.getIndex());
@@ -208,7 +211,7 @@ export class KitRocks {
         m.name = 'plants';
         this.group.add(m); ms.push(m); ats.push(at);
       }
-      this.sets.push({ m: ms, at: ats, mtx, stone, wx, rnd, pos });
+      this.sets.push({ m: ms, at: ats, mtx, stone, wx, rnd, pos, cast });
     }
   }
 
@@ -218,7 +221,7 @@ export class KitRocks {
     this.last.copy(cam);
     const n2 = this.near * this.near, m2 = this.mid * this.mid;
     for (const s of this.sets) {
-      const c = [0, 0, 0, 0];
+      const c = [0, 0, 0, 0, 0];
       const put = (b: number, k: number) => {
         const j = c[b]++, A = s.at[b];
         (s.m[b].instanceMatrix.array as Float32Array).set(s.mtx.subarray(k * 16, k * 16 + 16), j * 16);
@@ -228,7 +231,7 @@ export class KitRocks {
       };
       for (let k = 0; k < s.pos.length / 3; k++) {
         const dx = s.pos[k * 3] - cam.x, dy = s.pos[k * 3 + 1] - cam.y, dz = s.pos[k * 3 + 2] - cam.z, d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 < n2) { put(0, k); put(3, k); } else if (d2 < m2) put(1, k); else put(2, k);
+        if (d2 < n2) { put(0, k); if (s.cast[k]) put(3, k); } else if (d2 < m2) put(s.cast[k] ? 1 : 4, k); else put(2, k);
       }
       s.m.forEach((m, b) => { m.count = c[b]; m.instanceMatrix.needsUpdate = true; for (const a of s.at[b]) a.needsUpdate = true; });
     }

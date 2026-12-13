@@ -1243,8 +1243,9 @@ function buildPlants(m: LocalMap, inFrame: (x: number, y: number) => boolean): T
     const kind = ROCK_KINDS[ki], seeds = K.seeds.get(kind);
     if (!seeds?.length) return;
     const sd = seeds[Math.floor(rh(i, 2) * seeds.length)];
-    // (The pack's rocks were `sz` tall and about 1.7 sz wide; a kit rock 1.5 sz across keeps the ground's rockiness.)
-    const scale = 1.5 * sz * (B0.size ?? 1) * (talus > 0.05 ? 1 + 0.5 * talus : 1) / (2 * sd.R);
+    // (The pack's rocks were drawn `sz` x plants.scale tall and ~1.8x that wide: a kit rock as wide reads as strongly
+    // at the 40 m camera.)
+    const scale = 1.8 * st.plants.scale * sz * (B0.size ?? 1) * (talus > 0.05 ? 1 + 0.5 * talus : 1) / (2 * sd.R);
     const sx = scale * (0.92 + 0.16 * rh(i, 3)), sy = scale * (0.82 + 0.3 * rh(i, 4)), sz2 = scale * (0.92 + 0.16 * rh(i, 5));
     // The ground's slope here, and how far the rock follows it.
     const e = Math.max(1, sd.R * scale * 0.6);
@@ -1270,10 +1271,13 @@ function buildPlants(m: LocalMap, inFrame: (x: number, y: number) => boolean): T
     // Stone and weathering from the generator; the biome's rock colour as a light tint on the stone's own.
     const u = rockUnpack(T[i * STRIDE + 5]) ?? { stone: 0, wx: [0, 0, 0, 0] as [number, number, number, number] };
     const mixCol = (FLORA_RICH[biome] ?? []).find((f) => f[0] === ROCK_KIND)?.[1] ?? STONE_MEAN[u.stone];
-    const mean = STONE_MEAN[u.stone], tint = [16, 8, 0].map((sh) => Math.min(1.12, Math.max(0.88, 1 + 0.2 * (lin((mixCol >> sh) & 255) / Math.max(1e-3, lin((mean >> sh) & 255)) - 1))));
+    // (Not basalt: a warm tint on near-black stone turns it brown under the grade.)
+    const tw = u.stone === 1 ? 0 : 0.2;
+    const mean = STONE_MEAN[u.stone], tint = [16, 8, 0].map((sh) => Math.min(1.12, Math.max(0.88, 1 + tw * (lin((mixCol >> sh) & 255) / Math.max(1e-3, lin((mean >> sh) & 255)) - 1))));
     const key = `${kind}_${sd.seed}`;
     if (!byRock.has(key)) byRock.set(key, []);
-    byRock.get(key)!.push({ mtx: rm.toArray(), stone: [...tint, u.stone], wx: u.wx, rnd: rh(i, 11) });
+    // (Stones under ~0.7 m across cast no shadow: talus and gatherings are mostly those, and the contact band grounds them.)
+    byRock.get(key)!.push({ mtx: rm.toArray(), stone: [...tint, u.stone], wx: u.wx, rnd: rh(i, 11), cast: sd.R * scale > 0.35 });
   };
   for (let i = 0; i < count; i++) {
     const x = T[i * STRIDE], y = T[i * STRIDE + 1];

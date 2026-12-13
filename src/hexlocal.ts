@@ -483,6 +483,15 @@ function placePlants(P: PlantInput): Float32Array {
         }
         continue;
       }
+      // Field stones where the pack's rocks were too thin to read (rockkit.ts `extra`): their own random, by position.
+      {
+        const ex = BIOME_ROCK[w.biome[cellList[owner[v]]]]?.extra ?? 0;
+        if (ex > 0 && snow < 0.6) {
+          let hs = (Math.floor(x * 41.7) * 19349663) ^ (Math.floor(y * 29.3) * 83492791);
+          const hr = () => { hs = (hs + 0x6d2b79f5) | 0; let t = Math.imul(hs ^ (hs >>> 15), 1 | hs); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+          if (hr() < ex) { const s = hr(), px = x + (hr() - 0.5) * 4, py = y + (hr() - 0.5) * 4; putRock(px, py, sampleH(px, py), 0.8 + 1.8 * s * s, hr(), true); }
+        }
+      }
       // The biome a plant belongs to is read a little way off, warped and jittered, so at a
       // border the two biomes' plants interleave over ~100 m.
       const wx = x + 45 * noise(x / 60, y / 60, 131) + 60 * (r5 - 0.5), wy = y + 45 * noise(x / 60, y / 60, 133) + 60 * (r6 - 0.5);
@@ -506,14 +515,14 @@ function placePlants(P: PlantInput): Float32Array {
       const talus = layers[L0 + L_TALUS];
       // ...lying among a spread of smaller fallen stones, so a talus slope reads as a field of rock. (Its own random,
       // by position, so the rest of the planting is as it was.)
-      if (talus > 0.1) {
+      if (talus > 0.06) {
         let hs = (Math.floor(x * 37.3) * 83492791) ^ (Math.floor(y * 53.9) * 2654435761);
         const hr = () => { hs = (hs + 0x6d2b79f5) | 0; let t = Math.imul(hs ^ (hs >>> 15), 1 | hs); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
-        for (let k = 0, n = Math.floor(5 * talus + hr()); k < n; k++) {
+        for (let k = 0, n = Math.floor(11 * Math.min(1, talus * 1.3) + hr()); k < n; k++) {
           const px = x + (hr() - 0.5) * TS, py = y + (hr() - 0.5) * TS;
           if (Math.abs(px) > half || Math.abs(py) > half || layers[at(px, py) * LAYERS + L_DEPTH] > 0) continue;
           const s = hr();
-          putRock(px, py, sampleH(px, py), 0.35 + 1.1 * s * s, hr(), false);
+          putRock(px, py, sampleH(px, py), 0.3 + 0.9 * s * s, hr(), false);
         }
       }
       if (talus > 0.05 && r6 < 0.16 * talus) { put(x, y, z, ROCK_KIND, (0.9 + 3.2 * r3 * r3), 0x74716c, r4); continue; }
